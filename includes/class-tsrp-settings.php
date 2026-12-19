@@ -64,6 +64,9 @@ class TSRP_Settings {
 			'mode'             => 'simulation',
 			'caution_mode'     => 'empreinte',
 			'acompte_pct'      => 30,
+			'reminder_days'    => '3,7',
+			'due_days'         => 0,
+			'hold_warning'     => 1,
 			'caution_default'  => 0,
 			'currency'         => 'eur',
 			'test_secret'      => '',
@@ -95,6 +98,19 @@ class TSRP_Settings {
 			'intro_caution'    => 'Pour finaliser votre réservation, une caution est demandée. Vous pouvez la régler en toute sécurité grâce au lien ci-dessous.',
 			'note_acompte'     => 'Cet acompte est déduit du montant total de votre prestation, selon les conditions de votre devis.',
 			'note_caution'     => 'Cette caution vous sera restituée selon les conditions prévues dans votre devis ou votre contrat.',
+			'subject_solde'    => 'Le solde de votre prestation – {brand}',
+			'intro_solde'      => 'Votre prestation approche ! Voici le solde restant à régler, en toute sécurité grâce au lien ci-dessous.',
+			'note_solde'       => 'Ce solde tient compte des acomptes déjà réglés, selon les conditions de votre devis.',
+			'subject_acompte_en' => 'Your deposit – {brand}',
+			'intro_acompte_en'   => 'Thank you for your trust! To confirm your booking, please pay the deposit securely using the link below.',
+			'note_acompte_en'    => 'This deposit is deducted from the total amount of your service, as per your quote.',
+			'subject_solde_en'   => 'The balance for your service – {brand}',
+			'intro_solde_en'     => 'Your event is getting close! Here is the remaining balance, to be paid securely using the link below.',
+			'note_solde_en'      => 'This balance takes into account the deposits already paid, as per your quote.',
+			'subject_caution_en' => 'Your security deposit – {brand}',
+			'intro_caution_en'   => 'To finalise your booking, a security deposit is required. You can place it securely using the link below.',
+			'note_caution_en'    => 'This security deposit will be returned under the conditions set out in your quote or contract.',
+			'terms_label_en'     => 'Terms and conditions',
 			'terms_url'        => '',
 			'terms_label'      => 'Conditions générales de vente',
 			'footer_text'      => '',
@@ -324,12 +340,20 @@ class TSRP_Settings {
 			$pct                = (float) str_replace( ',', '.', (string) $input['acompte_pct'] );
 			$out['acompte_pct'] = max( 0, min( 100, $pct ) );
 		}
+		if ( isset( $input['reminder_days'] ) ) {
+			$days = array_filter( array_map( 'absint', preg_split( '/[^0-9]+/', (string) $input['reminder_days'] ) ) );
+			sort( $days );
+			$out['reminder_days'] = implode( ',', array_slice( array_unique( $days ), 0, 5 ) );
+		}
+		if ( isset( $input['due_days'] ) ) {
+			$out['due_days'] = min( 365, absint( $input['due_days'] ) );
+		}
 		if ( isset( $input['caution_default'] ) ) {
 			$out['caution_default'] = TSRP_Payments::parse_amount( $input['caution_default'] );
 		}
 
 		// Champs texte.
-		foreach ( [ 'brand_name', 'from_name', 'contact_phone', 'subject_acompte', 'subject_caution', 'terms_label' ] as $key ) {
+		foreach ( [ 'brand_name', 'from_name', 'contact_phone', 'subject_acompte', 'subject_caution', 'subject_solde', 'terms_label', 'subject_acompte_en', 'subject_solde_en', 'subject_caution_en', 'terms_label_en' ] as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$out[ $key ] = sanitize_text_field( $input[ $key ] );
 			}
@@ -345,7 +369,7 @@ class TSRP_Settings {
 				$out[ $key ] = is_email( $mail ) ? $mail : '';
 			}
 		}
-		foreach ( [ 'intro_acompte', 'intro_caution', 'note_acompte', 'note_caution', 'footer_text' ] as $key ) {
+		foreach ( [ 'intro_acompte', 'intro_caution', 'intro_solde', 'note_acompte', 'note_caution', 'note_solde', 'footer_text', 'intro_acompte_en', 'intro_solde_en', 'intro_caution_en', 'note_acompte_en', 'note_solde_en', 'note_caution_en' ] as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$out[ $key ] = sanitize_textarea_field( $input[ $key ] );
 			}
@@ -362,7 +386,7 @@ class TSRP_Settings {
 				$out[ $key ] = trim( preg_replace( '/[^A-Za-z0-9 ,\'"_\-]/', '', (string) $input[ $key ] ) );
 			}
 		}
-		foreach ( [ 'use_theme_layout', 'notify_on_paid', 'email_on_refund' ] as $key ) {
+		foreach ( [ 'use_theme_layout', 'notify_on_paid', 'email_on_refund', 'hold_warning' ] as $key ) {
 			$out[ $key ] = empty( $input[ $key ] ) ? 0 : 1;
 		}
 
@@ -587,6 +611,23 @@ class TSRP_Settings {
 					</table>
 				</div>
 
+				<div class="tsrp-box" data-tab="general">
+					<h2>Relances et délais</h2>
+					<table class="form-table" role="presentation">
+						<tr>
+							<th scope="row"><label for="tsrp_reminder_days">Relances automatiques</label></th>
+							<td><input type="text" id="tsrp_reminder_days" class="regular-text" name="<?php echo esc_attr( self::name( 'reminder_days' ) ); ?>" value="<?php echo esc_attr( (string) $o['reminder_days'] ); ?>" placeholder="3,7">
+							<p class="description">Nombre de jours après le premier e-mail, séparés par des virgules (ex. <code>3,7</code>). Le client reçoit un rappel tant que la demande n’est pas réglée. Laisser vide : aucune relance.</p></td>
+						</tr>
+						<tr>
+							<th scope="row"><label for="tsrp_due_days">Date limite par défaut</label></th>
+							<td><input type="number" min="0" max="365" id="tsrp_due_days" class="small-text" name="<?php echo esc_attr( self::name( 'due_days' ) ); ?>" value="<?php echo esc_attr( (string) $o['due_days'] ); ?>"> jours après la création
+							<p class="description">Proposée dans chaque nouvelle demande (modifiable). Après cette date, le lien ne permet plus de payer et les pages Stripe ouvertes sont fermées. 0 : pas de date limite.</p></td>
+						</tr>
+						<?php self::row_check( 'hold_warning', 'Empreintes', 'M’avertir par e-mail 2 jours avant l’expiration d’une empreinte bancaire.' ); ?>
+					</table>
+				</div>
+
 				<div class="tsrp-box" data-tab="stripe">
 					<h2>Clés API Stripe</h2>
 					<p class="description">Inutiles en mode simulation.</p>
@@ -653,9 +694,27 @@ class TSRP_Settings {
 						self::row_text( 'subject_caution', 'Objet – caution' );
 						self::row_textarea( 'intro_caution', 'Texte d’introduction – caution', '', 4 );
 						self::row_textarea( 'note_caution', 'Mention sous le montant – caution', 'Précisez ici les conditions de restitution.', 2 );
+						self::row_text( 'subject_solde', 'Objet – solde' );
+						self::row_textarea( 'intro_solde', 'Texte d’introduction – solde', '', 4 );
+						self::row_textarea( 'note_solde', 'Mention sous le montant – solde', '', 2 );
 						self::row_text( 'terms_label', 'Libellé du lien des conditions' );
 						self::row_text( 'terms_url', 'Adresse des conditions générales', 'Optionnel : un lien est ajouté sur la page de paiement et dans les e-mails.', 'url' );
 						self::row_textarea( 'footer_text', 'Texte de pied d’e-mail', 'Optionnel (adresse, mentions…).', 2 );
+						?>
+					</table>
+				</div>
+
+				<div class="tsrp-box" data-tab="emails">
+					<h2>Textes en anglais</h2>
+					<p>Utilisés pour les demandes dont la langue du client est l’anglais. Mêmes variables qu’en français.</p>
+					<table class="form-table" role="presentation">
+						<?php
+						foreach ( [ 'acompte' => 'acompte', 'solde' => 'solde', 'caution' => 'caution' ] as $type => $label ) {
+							self::row_text( 'subject_' . $type . '_en', 'Objet – ' . $label . ' (EN)' );
+							self::row_textarea( 'intro_' . $type . '_en', 'Introduction – ' . $label . ' (EN)', '', 3 );
+							self::row_textarea( 'note_' . $type . '_en', 'Mention – ' . $label . ' (EN)', '', 2 );
+						}
+						self::row_text( 'terms_label_en', 'Libellé du lien des conditions (EN)' );
 						?>
 					</table>
 				</div>

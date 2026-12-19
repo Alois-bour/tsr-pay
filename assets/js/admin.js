@@ -61,7 +61,8 @@ jQuery(function ($) {
 		if (value === null || $.trim(value) === '') {
 			return;
 		}
-		if (!window.confirm('Débiter ' + value + ' sur la carte du client ? Cette action est définitive.')) {
+		var template = link.data('confirm-amount') || 'Confirmer %s ?';
+		if (!window.confirm(String(template).replace('%s', value))) {
 			return;
 		}
 		window.location.href = link.attr('href') + '&amount=' + encodeURIComponent(value);

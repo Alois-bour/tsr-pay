@@ -32,6 +32,10 @@ class TSRP_Payments {
 		add_action( 'admin_post_tsrp_release', [ __CLASS__, 'action_release' ] );
 		add_action( 'admin_post_tsrp_debit', [ __CLASS__, 'action_debit' ] );
 		add_action( 'admin_post_tsrp_resolve', [ __CLASS__, 'action_resolve' ] );
+		add_action( 'admin_post_tsrp_remove_card', [ __CLASS__, 'action_remove_card' ] );
+		add_action( 'admin_post_tsrp_receipt', [ __CLASS__, 'action_receipt' ] );
+		add_action( 'admin_post_tsrp_new_solde', [ __CLASS__, 'action_new_solde' ] );
+		add_action( 'admin_post_tsrp_new_caution', [ __CLASS__, 'action_new_caution' ] );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -138,11 +142,17 @@ class TSRP_Payments {
 		];
 	}
 
-	public static function format_amount( $cents, $currency = 'eur' ) {
-		$currency = strtolower( $currency );
-		$number   = number_format_i18n( $cents / 100, 2 );
+	/**
+	 * Montant lisible : « 1 250,00 € » en français, « €1,250.00 » en anglais.
+	 */
+	public static function format_amount( $cents, $currency = 'eur', $lang = 'fr' ) {
+		$currency = strtolower( (string) $currency );
 		$symbols  = [ 'eur' => '€', 'chf' => 'CHF', 'gbp' => '£', 'usd' => '$' ];
 		$symbol   = isset( $symbols[ $currency ] ) ? $symbols[ $currency ] : strtoupper( $currency );
+		if ( 'en' === $lang ) {
+			return $symbol . ( 'chf' === $currency ? "\u{00A0}" : '' ) . number_format( $cents / 100, 2, '.', ',' );
+		}
+		$number = number_format_i18n( $cents / 100, 2 );
 		if ( in_array( $currency, [ 'eur', 'chf' ], true ) ) {
 			return $number . "\u{00A0}" . $symbol;
 		}
@@ -211,6 +221,30 @@ class TSRP_Payments {
 					[
 						'key'   => $key,
 						'value' => $value,
+					],
+				],
+			]
+		);
+		return $ids ? (int) $ids[0] : 0;
+	}
+
+	/** Caution débitée en plusieurs fois : retrouve la demande par l’un de ses paiements. */
+	public static function find_id_by_debit( $intent ) {
+		if ( '' === (string) $intent ) {
+			return 0;
+		}
+		$ids = get_posts(
+			[
+				'post_type'      => TSRP_CPT,
+				'post_status'    => 'any',
+				'posts_per_page' => 1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'meta_query'     => [
+					[
+						'key'     => '_tsrp_debits',
+						'value'   => '"' . $intent . '"',
+						'compare' => 'LIKE',
 					],
 				],
 			]
@@ -409,15 +443,44 @@ class TSRP_Payments {
 		return self::complete( $id, 'paid', $meta );
 	}
 
-	public static function mark_refunded( $id ) {
+	public static function mark_refunded( $id, $cents = 0 ) {
 		if ( ! self::transition( $id, 'paid', 'refunded' ) && ! self::transition( $id, 'debited', 'refunded' ) ) {
 			return false;
 		}
 		update_post_meta( $id, '_tsrp_refunded_at', current_time( 'mysql' ) );
-		self::log( $id, 'Paiement remboursé.' );
+		self::log( $id, 'Paiement remboursé' . ( $cents ? ' (dernier remboursement : ' . self::format_amount( $cents, self::data( $id )['currency'] ) . ')' : '' ) . '.' );
 		do_action( 'tsrp_payment_refunded', $id );
-		TSRP_Mailer::send_status_client( $id );
+		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents ] );
 		return true;
+	}
+
+	/**
+	 * Débits d’une caution (un par débit ; ancien format : un seul débit sans liste).
+	 */
+	public static function debits( array $d ) {
+		if ( $d['debits'] ) {
+			return $d['debits'];
+		}
+		return $d['debited'] ? [ [ 'intent' => $d['intent'], 'cents' => $d['debited'], 'refunded' => $d['refunded'] ] ] : [];
+	}
+
+	/** Montant encore remboursable. */
+	public static function refundable( array $d ) {
+		if ( 'paid' === $d['status'] ) {
+			return max( 0, $d['amount'] - $d['refunded'] );
+		}
+		if ( 'debited' === $d['status'] ) {
+			return max( 0, $d['debited'] - $d['refunded'] );
+		}
+		return 0;
+	}
+
+	/** Une carte enregistrée peut-elle encore être débitée ? */
+	public static function can_debit_more( array $d ) {
+		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) ) {
+			return true;
+		}
+		return 'debited' === $d['status'] && 'caution' === $d['type'] && 'carte' === $d['caution_mode'] && ! $d['card_removed'] && $d['debited'] < $d['amount'];
 	}
 
 	/**
@@ -517,6 +580,38 @@ class TSRP_Payments {
 			return self::complete( $id, 'card_saved', [ '_tsrp_payment_method' => 'pm_' . $fake, '_tsrp_customer' => 'cus_' . $fake, '_tsrp_secured_at' => $now ] );
 		}
 		return self::mark_paid( $id, 'pi_' . $fake );
+	}
+
+	/**
+	 * Demande en attente dont la date limite de paiement est passée.
+	 */
+	public static function is_overdue( array $d ) {
+		return 'pending' === $d['status'] && '' !== $d['due'] && wp_date( 'Y-m-d' ) > $d['due'];
+	}
+
+	/**
+	 * Empreinte arrivée au bout de ses 7 jours : si Stripe l’a annulée, la caution est libérée de fait.
+	 */
+	public static function check_expired_hold( $id ) {
+		$mode = self::mode_of( $id );
+		if ( 'simulation' !== $mode ) {
+			$intent = (string) get_post_meta( $id, '_tsrp_payment_intent', true );
+			if ( '' === $intent ) {
+				return false;
+			}
+			$pi = TSRP_Stripe::request( 'GET', 'payment_intents/' . rawurlencode( $intent ), [], $mode );
+			if ( is_wp_error( $pi ) || ! isset( $pi['status'] ) || 'canceled' !== $pi['status'] ) {
+				return false; // Encore débitable (certaines banques gardent l’empreinte un peu plus) ou Stripe injoignable.
+			}
+		}
+		if ( ! self::transition( $id, 'authorized', 'released' ) ) {
+			return false;
+		}
+		update_post_meta( $id, '_tsrp_released_at', current_time( 'mysql' ) );
+		self::log( $id, 'L’empreinte a expiré : la banque a libéré le montant, rien n’a été débité.' );
+		do_action( 'tsrp_payment_released', $id );
+		TSRP_Mailer::send_status_client( $id );
+		return true;
 	}
 
 	/**
@@ -624,6 +719,7 @@ class TSRP_Payments {
 	public static function add_meta_boxes() {
 		add_meta_box( 'tsrp_details', 'Demande de paiement', [ __CLASS__, 'box_details' ], TSRP_CPT, 'normal', 'high' );
 		add_meta_box( 'tsrp_status', 'Statut et actions', [ __CLASS__, 'box_status' ], TSRP_CPT, 'side', 'high' );
+		add_meta_box( 'tsrp_dossier', 'Dossier de la prestation', [ __CLASS__, 'box_dossier' ], TSRP_CPT, 'normal', 'default' );
 		add_meta_box( 'tsrp_log', 'Historique', [ __CLASS__, 'box_log' ], TSRP_CPT, 'normal', 'default' );
 	}
 
@@ -719,7 +815,7 @@ class TSRP_Payments {
 							<input type="text" id="tsrp_amount" name="tsrp_amount" class="tsrp-money" inputmode="decimal" value="<?php echo esc_attr( $money( $d['amount'] ) ); ?>" placeholder="500,00" data-caution-default="<?php echo esc_attr( $money( $cdef ) ); ?>"<?php echo $dis; // phpcs:ignore ?>>
 							<span class="tsrp-suffix"><?php echo esc_html( $symbol ); ?></span>
 						</span>
-						<span class="description">Minimum 0,50. Virgule ou point acceptés, ex. « 1 250,50 ».</span>
+						<span class="description">Minimum 0,50. Virgule ou point acceptés, ex. « 1 250,50 ».</span>
 					</p>
 					<p class="tsrp-field tsrp-field-narrow">
 						<label for="tsrp_due">Date limite de paiement</label>
@@ -810,8 +906,21 @@ class TSRP_Payments {
 		if ( $d['released_at'] ) {
 			echo '<dt>Caution libérée</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['released_at'] ) ) . '</dd>';
 		}
+		if ( $d['refunded'] ) {
+			echo '<dt>Montant remboursé</dt><dd>' . esc_html( self::format_amount( $d['refunded'], $d['currency'] ) ) . '</dd>';
+		}
 		if ( $d['refunded_at'] ) {
 			echo '<dt>Remboursé le</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['refunded_at'] ) ) . '</dd>';
+		}
+		if ( 'pending' === $d['status'] && '' !== $d['due'] ) {
+			echo '<dt>Date limite</dt><dd>' . esc_html( mysql2date( 'j F Y', $d['due'] ) ) . ( self::is_overdue( $d ) ? ' (dépassée)' : '' ) . '</dd>';
+		}
+		$reminders = (int) get_post_meta( $id, '_tsrp_reminders', true );
+		if ( 'pending' === $d['status'] && $reminders ) {
+			echo '<dt>Relances envoyées</dt><dd>' . (int) $reminders . '</dd>';
+		}
+		if ( 'en' === $d['lang'] ) {
+			echo '<dt>Langue</dt><dd>Anglais</dd>';
 		}
 		echo '</dl>';
 		if ( 'authorized' === $d['status'] ) {
@@ -828,24 +937,35 @@ class TSRP_Payments {
 		}
 
 		echo '<div class="tsrp-actions">';
+		$cur  = $d['currency'];
+		$num  = function ( $cents ) {
+			return number_format( $cents / 100, 2, ',', '' );
+		};
 		if ( 'pending' === $d['status'] ) {
 			echo self::action_button( 'tsrp_send_email', $id, 'email-alt', ( $d['email_sent'] ? 'Renvoyer' : 'Envoyer' ) . ' l’e-mail au client', 'button button-primary' ); // phpcs:ignore
 		}
+		if ( self::can_debit_more( $d ) ) {
+			$left = $d['amount'] - $d['debited'];
+			echo self::action_button( 'tsrp_debit', $id, 'money-alt', $d['debited'] ? 'Débiter à nouveau' : 'Débiter tout ou partie', 'button button-primary', ' data-prompt-amount="' . esc_attr( 'Montant à débiter (casse, manquants…), au maximum ' . self::format_amount( $left, $cur ) . ' :' ) . '" data-max="' . esc_attr( $num( $left ) ) . '" data-confirm-amount="' . esc_attr( 'Débiter %s sur la carte du client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
+		}
 		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) ) {
-			echo self::action_button( 'tsrp_debit', $id, 'money-alt', 'Débiter tout ou partie', 'button button-primary', ' data-prompt-amount="' . esc_attr( 'Montant à débiter (casse, manquants…), au maximum ' . self::format_amount( $d['amount'], $d['currency'] ) . ' :' ) . '" data-max="' . esc_attr( number_format( $d['amount'] / 100, 2, ',', '' ) ) . '"' ); // phpcs:ignore
 			echo self::action_button( 'tsrp_release', $id, 'unlock', 'Libérer la caution', 'button', ' data-confirm="' . esc_attr( 'Libérer la caution ? ' . ( 'authorized' === $d['status'] ? 'Le montant bloqué sera rendu disponible sur la carte du client.' : 'La carte du client sera retirée : plus aucun débit possible.' ) ) . '"' ); // phpcs:ignore
+		}
+		if ( 'debited' === $d['status'] && 'carte' === $d['caution_mode'] && ! $d['card_removed'] ) {
+			echo self::action_button( 'tsrp_remove_card', $id, 'unlock', 'Retirer la carte (clore la caution)', 'button', ' data-confirm="La carte du client sera retirée : plus aucun débit possible."' ); // phpcs:ignore
 		}
 		if ( 'processing' === $d['status'] ) {
 			echo self::action_button( 'tsrp_resolve', $id, 'update', 'Vérifier auprès de Stripe', 'button button-primary' ); // phpcs:ignore
 		}
-		if ( 'debited' === $d['status'] ) {
-			echo self::action_button( 'tsrp_refund', $id, 'undo', 'Rembourser le montant débité', 'button tsrp-danger', ' data-confirm="' . esc_attr( 'Rembourser au client les ' . self::format_amount( $d['debited'], $d['currency'] ) . ' débités ?' ) . '"' ); // phpcs:ignore
-		}
 		if ( 'simulation' !== $d['mode'] && $d['session_id'] && in_array( $d['status'], [ 'pending', 'cancelled' ], true ) ) {
 			echo self::action_button( 'tsrp_sync', $id, 'update', 'Actualiser depuis Stripe' ); // phpcs:ignore
 		}
-		if ( 'paid' === $d['status'] ) {
-			echo self::action_button( 'tsrp_refund', $id, 'undo', 'Rembourser le client', 'button tsrp-danger', ' data-confirm="' . esc_attr( 'Rembourser intégralement ' . self::format_amount( $d['amount'], $d['currency'] ) . ' au client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
+		if ( TSRP_Receipt::available( $d ) ) {
+			echo '<a class="button" href="' . esc_url( self::action_url( 'tsrp_receipt', $id ) ) . '" target="_blank" rel="noopener"><span class="dashicons dashicons-media-document" aria-hidden="true"></span>Reçu PDF</a>';
+		}
+		$refundable = self::refundable( $d );
+		if ( $refundable > 0 ) {
+			echo self::action_button( 'tsrp_refund', $id, 'undo', $d['refunded'] ? 'Rembourser à nouveau' : 'Rembourser', 'button tsrp-danger', ' data-prompt-amount="' . esc_attr( 'Montant à rembourser, au maximum ' . self::format_amount( $refundable, $cur ) . ' :' ) . '" data-max="' . esc_attr( $num( $refundable ) ) . '" data-confirm-amount="' . esc_attr( 'Rembourser %s au client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
 		}
 		if ( 'pending' === $d['status'] ) {
 			echo self::action_button( 'tsrp_cancel', $id, 'dismiss', 'Annuler la demande', 'button-link-delete', ' data-confirm="Annuler cette demande ? Le lien de paiement ne fonctionnera plus."' ); // phpcs:ignore
@@ -855,6 +975,62 @@ class TSRP_Payments {
 		if ( $d['intent'] && 'simulation' !== $d['mode'] ) {
 			$dash = 'https://dashboard.stripe.com/' . ( 'test' === $d['mode'] ? 'test/' : '' ) . 'payments/' . rawurlencode( $d['intent'] );
 			echo '<p class="description">Paiement Stripe : <a href="' . esc_url( $dash ) . '" target="_blank" rel="noopener">' . esc_html( $d['intent'] ) . '</a></p>';
+		}
+	}
+
+	/**
+	 * Toutes les demandes d’une même prestation : acompte(s), solde, caution, et ce qu’il reste à régler.
+	 */
+	public static function box_dossier( $post ) {
+		$d = self::data( $post->ID );
+		if ( '' === $d['token'] ) {
+			echo '<p class="description">Enregistrez la demande pour pouvoir lui ajouter un solde ou une caution.</p>';
+			return;
+		}
+		$ids   = self::dossier_ids( $d['dossier'] );
+		$total = self::dossier_total( $d['dossier'] );
+		$paid  = self::dossier_paid( $d['dossier'] );
+		$held  = 0;
+		$solde = false;
+
+		echo '<table class="tsrp-dossier-table"><thead><tr><th>Référence</th><th>Type</th><th>Statut</th><th class="num">Montant</th></tr></thead><tbody>';
+		foreach ( $ids as $mid ) {
+			$m = self::data( $mid );
+			if ( 'caution' === $m['type'] && in_array( $m['status'], [ 'authorized', 'card_saved' ], true ) ) {
+				$held += $m['amount'];
+			}
+			if ( 'solde' === $m['type'] && 'cancelled' !== $m['status'] ) {
+				$solde = true;
+			}
+			echo '<tr' . ( $mid === (int) $post->ID ? ' class="is-current"' : '' ) . '>';
+			echo '<td><a href="' . esc_url( get_edit_post_link( $mid ) ) . '">' . esc_html( $m['ref'] ) . '</a></td>';
+			echo '<td>' . esc_html( self::type_label( $m['type'] ) ) . '</td>';
+			echo '<td>' . self::status_badge( $m['status'] ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput
+			echo '<td class="num">' . esc_html( self::format_amount( $m['amount'], $m['currency'] ) ) . '</td></tr>';
+		}
+		echo '</tbody></table>';
+
+		echo '<div class="tsrp-dossier-totals">';
+		if ( $total ) {
+			echo '<div><span>Total de la prestation</span><strong>' . esc_html( self::format_amount( $total, $d['currency'] ) ) . '</strong></div>';
+		}
+		echo '<div><span>Déjà réglé</span><strong>' . esc_html( self::format_amount( $paid, $d['currency'] ) ) . '</strong></div>';
+		if ( $total ) {
+			echo '<div><span>Reste à régler</span><strong>' . esc_html( self::format_amount( max( 0, $total - $paid ), $d['currency'] ) ) . '</strong></div>';
+		}
+		if ( $held ) {
+			echo '<div><span>Cautions en cours</span><strong>' . esc_html( self::format_amount( $held, $d['currency'] ) ) . '</strong></div>';
+		}
+		echo '</div>';
+
+		echo '<div class="tsrp-dossier-actions">';
+		if ( ! $solde && $total && $total - $paid >= 50 ) {
+			echo self::action_button( 'tsrp_new_solde', (int) $post->ID, 'plus-alt2', 'Créer la demande de solde (' . self::format_amount( $total - $paid, $d['currency'] ) . ')', 'button button-primary' ); // phpcs:ignore WordPress.Security.EscapeOutput
+		}
+		echo self::action_button( 'tsrp_new_caution', (int) $post->ID, 'shield', 'Ajouter une caution au dossier' ); // phpcs:ignore WordPress.Security.EscapeOutput
+		echo '</div>';
+		if ( ! $total ) {
+			echo '<p class="description">Renseignez le « Total de la prestation » dans l’acompte pour calculer automatiquement le solde.</p>';
 		}
 	}
 
@@ -968,6 +1144,9 @@ class TSRP_Payments {
 			update_post_meta( $post_id, '_tsrp_label', $label );
 			update_post_meta( $post_id, '_tsrp_message', $msg );
 			update_post_meta( $post_id, '_tsrp_lang', $lang );
+			if ( $due !== (string) get_post_meta( $post_id, '_tsrp_due', true ) ) {
+				delete_post_meta( $post_id, '_tsrp_due_closed' ); // Nouvelle date : la tâche automatique la surveillera à nouveau.
+			}
 			update_post_meta( $post_id, '_tsrp_due', $due );
 			if ( in_array( $type, [ 'acompte', 'solde' ], true ) && $total > 0 ) {
 				update_post_meta( $post_id, '_tsrp_total', $total );
@@ -1333,24 +1512,184 @@ class TSRP_Payments {
 		self::back( $id );
 	}
 
+	/**
+	 * Remboursement total ou partiel. Pour une caution débitée en plusieurs fois,
+	 * le montant est réparti sur les débits, du plus récent au plus ancien.
+	 */
 	public static function action_refund() {
-		$id = self::guard();
-		if ( ! in_array( self::status( $id ), [ 'paid', 'debited' ], true ) ) {
-			TSRP_Settings::flash( 'error', 'Seule une demande payée (ou une caution débitée) peut être remboursée.' );
+		$id  = self::guard();
+		$d   = self::data( $id );
+		$max = self::refundable( $d );
+		if ( $max <= 0 ) {
+			TSRP_Settings::flash( 'error', 'Rien à rembourser sur cette demande.' );
 			self::back( $id );
 		}
-		$res = TSRP_Stripe::refund( $id );
-		if ( is_wp_error( $res ) ) {
-			self::log( $id, 'Échec du remboursement : ' . $res->get_error_message() );
-			TSRP_Settings::flash( 'error', 'Remboursement refusé par Stripe : ' . esc_html( $res->get_error_message() ) );
+		$cents = isset( $_GET['amount'] ) ? self::parse_amount( sanitize_text_field( wp_unslash( $_GET['amount'] ) ) ) : $max;
+		if ( $cents < 1 || $cents > $max ) {
+			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,01 et ' . esc_html( self::format_amount( $max, $d['currency'] ) ) . '.' );
 			self::back( $id );
 		}
-		if ( ! empty( $res['id'] ) ) {
-			update_post_meta( $id, '_tsrp_refund_id', sanitize_text_field( $res['id'] ) );
+		// Verrou contre le double clic.
+		$lock = 'tsrp_refund_lock_' . $id;
+		if ( ! add_option( $lock, time(), '', 'no' ) ) {
+			if ( time() - (int) get_option( $lock ) < 120 ) {
+				TSRP_Settings::flash( 'error', 'Un remboursement est déjà en cours sur cette demande.' );
+				self::back( $id );
+			}
+			update_option( $lock, time(), false );
 		}
-		self::mark_refunded( $id );
-		TSRP_Settings::flash( 'success', 'Remboursement effectué. Le client le verra sous quelques jours ouvrés selon sa banque.' );
+
+		$n = (int) get_post_meta( $id, '_tsrp_op_count', true ) + 1;
+		update_post_meta( $id, '_tsrp_op_count', $n );
+		$key     = 'tsrp-refund-' . $id . '-' . $n;
+		$done    = 0;
+		$error   = null;
+		$debited = ( 'debited' === $d['status'] );
+		$entries = $debited ? self::debits( $d ) : [ [ 'intent' => $d['intent'], 'cents' => $d['amount'], 'refunded' => $d['refunded'] ] ];
+
+		for ( $i = count( $entries ) - 1; $i >= 0 && $done < $cents; $i-- ) {
+			$left = (int) $entries[ $i ]['cents'] - (int) $entries[ $i ]['refunded'];
+			if ( $left <= 0 ) {
+				continue;
+			}
+			$part = min( $left, $cents - $done );
+			$res  = TSRP_Stripe::refund_intent( $id, (string) $entries[ $i ]['intent'], $part, $key . '-' . $i );
+			if ( is_wp_error( $res ) ) {
+				$error = $res;
+				break;
+			}
+			$entries[ $i ]['refunded'] = (int) $entries[ $i ]['refunded'] + $part;
+			$done                     += $part;
+			if ( ! empty( $res['id'] ) ) {
+				update_post_meta( $id, '_tsrp_refund_id', sanitize_text_field( $res['id'] ) );
+			}
+		}
+		if ( $debited && $done ) {
+			update_post_meta( $id, '_tsrp_debits', $entries );
+		}
+
+		if ( $done ) {
+			// Le webhook a pu enregistrer ce remboursement entre-temps : on ne l’ajoute pas deux fois.
+			$total = max( (int) get_post_meta( $id, '_tsrp_refunded_amount', true ), $d['refunded'] + $done );
+			update_post_meta( $id, '_tsrp_refunded_amount', $total );
+			if ( $total >= ( $debited ? $d['debited'] : $d['amount'] ) ) {
+				self::mark_refunded( $id, $done );
+			} else {
+				self::log( $id, 'Remboursement partiel : ' . self::format_amount( $done, $d['currency'] ) . ' (total remboursé : ' . self::format_amount( $total, $d['currency'] ) . ').' );
+				do_action( 'tsrp_payment_refunded_partial', $id, $done );
+				TSRP_Mailer::send_status_client(
+					$id,
+					[
+						'event' => 'refund_partial',
+						'cents' => $done,
+					]
+				);
+			}
+		}
+		delete_option( $lock );
+
+		if ( $error ) {
+			self::log( $id, 'Échec du remboursement : ' . $error->get_error_message() );
+			TSRP_Settings::flash( 'error', ( $done ? 'Remboursement incomplet : ' . esc_html( self::format_amount( $done, $d['currency'] ) ) . ' remboursés. ' : '' ) . 'Stripe a refusé : ' . esc_html( $error->get_error_message() ) );
+		} else {
+			TSRP_Settings::flash( 'success', 'Remboursement de ' . esc_html( self::format_amount( $done, $d['currency'] ) ) . ' effectué. Le client le verra sous quelques jours ouvrés selon sa banque.' );
+		}
 		self::back( $id );
+	}
+
+	/** Retire la carte enregistrée d’une caution déjà débitée : plus aucun débit possible. */
+	public static function action_remove_card() {
+		$id = self::guard();
+		$d  = self::data( $id );
+		if ( 'debited' !== $d['status'] || $d['card_removed'] ) {
+			TSRP_Settings::flash( 'error', 'Aucune carte à retirer sur cette demande.' );
+			self::back( $id );
+		}
+		$res = TSRP_Stripe::release( $id, 'card_saved' );
+		if ( is_wp_error( $res ) ) {
+			TSRP_Settings::flash( 'error', 'Stripe a refusé : ' . esc_html( $res->get_error_message() ) );
+			self::back( $id );
+		}
+		update_post_meta( $id, '_tsrp_card_removed', 1 );
+		self::log( $id, 'Carte du client retirée : plus aucun débit possible.' );
+		TSRP_Settings::flash( 'success', 'Carte retirée : la caution est close.' );
+		self::back( $id );
+	}
+
+	public static function action_receipt() {
+		TSRP_Receipt::output( self::guard() );
+	}
+
+	/**
+	 * Nouvelle demande dans le même dossier (solde ou caution), préremplie.
+	 */
+	private static function create_linked( $from_id, $type ) {
+		$d       = self::data( $from_id );
+		$dossier = $d['dossier'];
+		$amount  = 0;
+		$total   = 0;
+		if ( 'solde' === $type ) {
+			$total  = self::dossier_total( $dossier );
+			$amount = max( 0, $total - self::dossier_paid( $dossier ) );
+		} else {
+			$amount = (int) TSRP_Settings::get( 'caution_default' );
+		}
+		$name = self::type_label( $type ) . ' – ' . ( '' !== $d['client_name'] ? $d['client_name'] : 'client sans nom' ) . ( $amount ? ' – ' . self::format_amount( $amount, $d['currency'] ) : '' );
+		$id   = wp_insert_post(
+			[
+				'post_type'   => TSRP_CPT,
+				'post_status' => 'publish',
+				'post_title'  => wp_slash( $name ),
+			],
+			true
+		);
+		if ( is_wp_error( $id ) ) {
+			return $id;
+		}
+		$meta = [
+			'_tsrp_token'        => wp_generate_password( 32, false, false ),
+			'_tsrp_status'       => 'pending',
+			'_tsrp_mode'         => TSRP_Settings::mode(),
+			'_tsrp_currency'     => $d['currency'],
+			'_tsrp_type'         => $type,
+			'_tsrp_amount'       => $amount,
+			'_tsrp_client_name'  => $d['client_name'],
+			'_tsrp_client_email' => $d['client_email'],
+			'_tsrp_lang'         => $d['lang'],
+			'_tsrp_label'        => $d['label'],
+			'_tsrp_dossier'      => $dossier,
+			'_tsrp_caution_mode' => TSRP_Settings::get( 'caution_mode' ),
+		];
+		if ( $total ) {
+			$meta['_tsrp_total'] = $total;
+		}
+		if ( (int) TSRP_Settings::get( 'due_days' ) > 0 ) {
+			$meta['_tsrp_due'] = wp_date( 'Y-m-d', time() + (int) TSRP_Settings::get( 'due_days' ) * DAY_IN_SECONDS );
+		}
+		foreach ( $meta as $key => $value ) {
+			update_post_meta( $id, $key, $value );
+		}
+		self::log( $id, 'Demande créée depuis le dossier ' . self::reference( $dossier ) . '.' );
+		return $id;
+	}
+
+	private static function action_new_linked( $type ) {
+		$from = self::guard();
+		$id   = self::create_linked( $from, $type );
+		if ( is_wp_error( $id ) ) {
+			TSRP_Settings::flash( 'error', 'Création impossible : ' . esc_html( $id->get_error_message() ) );
+			self::back( $from );
+		}
+		TSRP_Settings::flash( 'success', ( 'solde' === $type ? 'Demande de solde créée' : 'Demande de caution créée' ) . ' : vérifiez le montant, puis cochez « Envoyer la demande par e-mail » et enregistrez.' );
+		self::back( $id );
+	}
+
+	public static function action_new_solde() {
+		self::action_new_linked( 'solde' );
+	}
+
+	public static function action_new_caution() {
+		self::action_new_linked( 'caution' );
 	}
 
 	public static function action_cancel() {
@@ -1416,18 +1755,27 @@ class TSRP_Payments {
 		if ( ! self::transition( $id, 'processing', 'debited' ) ) {
 			return false;
 		}
-		$op = self::current_op( $id );
-		$d  = self::data( $id );
+		$op       = self::current_op( $id );
+		$d        = self::data( $id );
+		$debits   = self::debits( $d );
+		$debits[] = [
+			'intent'   => sanitize_text_field( (string) $intent ),
+			'cents'    => (int) $cents,
+			'refunded' => 0,
+			'at'       => current_time( 'mysql' ),
+		];
+		$total = array_sum( wp_list_pluck( $debits, 'cents' ) );
 		if ( $intent ) {
 			update_post_meta( $id, '_tsrp_payment_intent', sanitize_text_field( $intent ) );
 		}
-		update_post_meta( $id, '_tsrp_debited', (int) $cents );
+		update_post_meta( $id, '_tsrp_debits', $debits );
+		update_post_meta( $id, '_tsrp_debited', (int) $total );
 		update_post_meta( $id, '_tsrp_paid_at', current_time( 'mysql' ) );
 		delete_post_meta( $id, '_tsrp_op' );
 		$rest = ( isset( $op['from'] ) && 'authorized' === $op['from'] && $cents < $d['amount'] ) ? ' Le reste de l’empreinte est libéré.' : '';
-		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . '.' . $rest );
+		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . ( count( $debits ) > 1 ? ' (total débité : ' . self::format_amount( $total, $d['currency'] ) . ')' : '' ) . '.' . $rest );
 		do_action( 'tsrp_payment_debited', $id, (int) $cents );
-		TSRP_Mailer::send_status_client( $id );
+		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents ] );
 		return true;
 	}
 
@@ -1591,12 +1939,13 @@ class TSRP_Payments {
 		$d     = self::data( $id );
 		$cents = self::parse_amount( isset( $_GET['amount'] ) ? sanitize_text_field( wp_unslash( $_GET['amount'] ) ) : '' );
 
-		if ( ! in_array( $from, [ 'authorized', 'card_saved' ], true ) ) {
+		if ( ! self::can_debit_more( $d ) ) {
 			TSRP_Settings::flash( 'error', 'Seule une caution en cours (empreinte ou carte enregistrée) peut être débitée.' );
 			self::back( $id );
 		}
-		if ( $cents < 50 || $cents > $d['amount'] ) {
-			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,50 et ' . esc_html( self::format_amount( $d['amount'], $d['currency'] ) ) . '.' );
+		$max = $d['amount'] - $d['debited'];
+		if ( $cents < 50 || $cents > $max ) {
+			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,50 et ' . esc_html( self::format_amount( $max, $d['currency'] ) ) . '.' );
 			self::back( $id );
 		}
 		if ( ! self::transition( $id, $from, 'processing' ) ) {

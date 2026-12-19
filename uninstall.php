@@ -10,3 +10,5 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 
 delete_option( 'tsrp_options' );
 delete_option( 'tsrp_rewrite_v' );
+delete_option( 'tsrp_settings_v' );
+wp_clear_scheduled_hook( 'tsrp_hourly' );

@@ -66,6 +66,13 @@ class TSRP_Frontend {
 		}
 
 		$d      = TSRP_Payments::data( $id );
+		$l      = $d['lang'];
+
+		// Reçu PDF (même lien secret que la page de paiement).
+		if ( isset( $_GET['tsrp_receipt'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			TSRP_Receipt::output( $id );
+		}
+
 		$return = isset( $_GET['tsrp_return'] ) ? sanitize_key( wp_unslash( $_GET['tsrp_return'] ) ) : ''; // phpcs:ignore
 		$error  = '';
 
@@ -79,32 +86,32 @@ class TSRP_Frontend {
 		}
 
 		// Mode simulation : fausse page de paiement du site.
-		$sim_ok = isset( $_GET['tsrp_sim'] ) && 'pending' === $d['status'] && 'simulation' === $d['mode'] // phpcs:ignore
+		$sim_ok = isset( $_GET['tsrp_sim'] ) && 'pending' === $d['status'] && 'simulation' === $d['mode'] && ! TSRP_Payments::is_overdue( $d ) // phpcs:ignore
 			&& TSRP_Settings::is_simulation() && 0 === strpos( $d['session_id'], 'cs_sim_' ) && self::is_payable( $d );
 		if ( $sim_ok ) {
 			$sim_action = isset( $_POST['tsrp_sim_action'] ) ? sanitize_key( wp_unslash( $_POST['tsrp_sim_action'] ) ) : ''; // phpcs:ignore
 			if ( $sim_action ) {
 				$nonce = isset( $_POST['_tsrp_sim'] ) ? sanitize_text_field( wp_unslash( $_POST['_tsrp_sim'] ) ) : '';
 				if ( ! wp_verify_nonce( $nonce, 'tsrp_sim_' . $id ) ) {
-					$error = 'La page a expiré : merci de recommencer.';
+					$error = TSRP_I18n::t( 'La page a expiré : merci de recommencer.', $l );
 				} elseif ( 'pay' === $sim_action ) {
 					TSRP_Payments::simulate_success( $id );
 					wp_safe_redirect( self::payment_url( $d['token'] ) );
 					exit;
 				} else {
 					TSRP_Payments::log( $id, 'Paiement refusé (simulation).' );
-					$error = 'Paiement refusé par la banque (simulation). Vous pouvez réessayer.';
+					$error = TSRP_I18n::t( 'Paiement refusé par la banque (simulation). Vous pouvez réessayer.', $l );
 				}
 			}
 			if ( '' === $error ) {
-				self::output( self::view( 'simulate', $d ), 'Paiement (simulation) – ' . TSRP_Settings::get( 'brand_name' ) );
+				self::output( self::view( 'simulate', $d ), TSRP_I18n::t( 'Paiement (simulation)', $l ) . ' – ' . TSRP_Settings::get( 'brand_name' ), $l );
 				exit;
 			}
 		}
 
 		// Clic sur « Payer ».
 		$is_post = isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'];
-		if ( $is_post && isset( $_POST['tsrp_pay'] ) && 'pending' === $d['status'] && self::is_payable( $d ) ) { // phpcs:ignore
+		if ( $is_post && isset( $_POST['tsrp_pay'] ) && 'pending' === $d['status'] && self::is_payable( $d ) && ! TSRP_Payments::is_overdue( $d ) ) { // phpcs:ignore
 			$session = TSRP_Stripe::create_checkout_session( $id );
 			if ( is_wp_error( $session ) && 'tsrp_not_pending' === $session->get_error_code() ) {
 				// Réglée entre-temps sur une autre page : on affiche le nouveau statut.
@@ -117,7 +124,7 @@ class TSRP_Frontend {
 				if ( TSRP_Settings::is_test() || current_user_can( 'manage_options' ) ) {
 					$error = 'Paiement indisponible (visible uniquement en mode test ou pour un administrateur) : ' . $detail;
 				} else {
-					$error = 'Le paiement est momentanément indisponible. Merci de réessayer dans un instant ou de nous contacter.';
+					$error = TSRP_I18n::t( 'Le paiement est momentanément indisponible. Merci de réessayer dans un instant ou de nous contacter.', $l );
 				}
 			} else {
 				wp_redirect( $session['url'] ); // phpcs:ignore WordPress.Security.SafeRedirect
@@ -148,6 +155,8 @@ class TSRP_Frontend {
 			default:
 				if ( ! self::is_payable( $d ) ) {
 					$view = 'incomplete';
+				} elseif ( TSRP_Payments::is_overdue( $d ) ) {
+					$view = 'overdue';
 				} elseif ( 'success' === $return ) {
 					$view = 'processing';
 				} else {
@@ -155,9 +164,9 @@ class TSRP_Frontend {
 				}
 		}
 
-		$notice = ( 'cancel' === $return && 'pay' === $view ) ? 'Le paiement a été interrompu. Vous pouvez réessayer quand vous le souhaitez.' : '';
+		$notice = ( 'cancel' === $return && 'pay' === $view ) ? TSRP_I18n::t( 'Le paiement a été interrompu. Vous pouvez réessayer quand vous le souhaitez.', $l ) : '';
 
-		self::output( self::view( $view, $d, $notice, $error ), 'Paiement – ' . TSRP_Settings::get( 'brand_name' ) );
+		self::output( self::view( $view, $d, $notice, $error ), TSRP_I18n::t( 'Paiement', $l ) . ' – ' . TSRP_Settings::get( 'brand_name' ), $l );
 		exit;
 	}
 
@@ -212,12 +221,12 @@ class TSRP_Frontend {
 			. '}';
 	}
 
-	private static function output( $content, $title ) {
+	private static function output( $content, $title, $lang = 'fr' ) {
 		if ( ! self::$standalone ) {
 			wp_enqueue_style( 'tsrp-front', TSRP_URL . 'assets/css/frontend.css', [], TSRP_VERSION );
 			wp_add_inline_style( 'tsrp-front', self::css_vars() );
 			get_header();
-			echo '<div class="tsrp-page">' . $content . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput
+			echo '<div class="tsrp-page"' . ( 'en' === $lang ? ' lang="en"' : '' ) . '>' . $content . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput
 			get_footer();
 			return;
 		}
@@ -225,7 +234,7 @@ class TSRP_Frontend {
 		// Page autonome : on régénère le contenu avec l’en-tête de marque.
 		?>
 <!doctype html>
-<html lang="<?php echo esc_attr( get_bloginfo( 'language' ) ); ?>">
+<html lang="<?php echo esc_attr( 'en' === $lang ? 'en' : get_bloginfo( 'language' ) ); ?>">
 <head>
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -253,7 +262,7 @@ class TSRP_Frontend {
 		return '<div class="tsrp-brand tsrp-brand-text">' . esc_html( $o['brand_name'] ) . '</div>';
 	}
 
-	private static function help_html() {
+	private static function help_html( $l = 'fr' ) {
 		$o     = TSRP_Settings::all();
 		$parts = [];
 		if ( is_email( $o['contact_email'] ) ) {
@@ -264,10 +273,11 @@ class TSRP_Frontend {
 		}
 		$html = '';
 		if ( $parts ) {
-			$html .= '<p class="tsrp-help">Une question ? Contactez-nous : ' . implode( ' · ', $parts ) . '</p>';
+			$html .= '<p class="tsrp-help">' . sprintf( esc_html( TSRP_I18n::t( 'Une question ? Contactez-nous : %s', $l ) ), implode( ' · ', $parts ) ) . '</p>';
 		}
 		if ( ! empty( $o['terms_url'] ) ) {
-			$html .= '<p class="tsrp-help"><a href="' . esc_url( $o['terms_url'] ) . '" target="_blank" rel="noopener">' . esc_html( $o['terms_label'] ) . '</a></p>';
+			$label = ( 'en' === $l && ! empty( $o['terms_label_en'] ) ) ? $o['terms_label_en'] : $o['terms_label'];
+			$html .= '<p class="tsrp-help"><a href="' . esc_url( $o['terms_url'] ) . '" target="_blank" rel="noopener">' . esc_html( $label ) . '</a></p>';
 		}
 		return $html;
 	}
@@ -288,12 +298,16 @@ class TSRP_Frontend {
 	}
 
 	private static function view( $view, $d, $notice = '', $error = '' ) {
-		$o = TSRP_Settings::all();
+		$l = isset( $d['lang'] ) ? $d['lang'] : 'fr';
+		$t = function ( $s ) use ( $l ) {
+			return TSRP_I18n::t( $s, $l );
+		};
 
 		$simple = [
 			'notfound'   => [ 'Lien introuvable', 'Ce lien de paiement n’existe pas ou n’est plus valide. Si vous pensez qu’il s’agit d’une erreur, merci de nous contacter.' ],
 			'incomplete' => [ 'Demande en cours de préparation', 'Cette demande de paiement n’est pas encore prête. Merci de nous contacter pour la finaliser.' ],
 			'cancelled'  => [ 'Cette demande n’est plus active', 'Cette demande de paiement a été annulée. Merci de nous contacter si vous pensez qu’il s’agit d’une erreur.' ],
+			'overdue'    => [ 'Date limite dépassée', 'La date limite de paiement de cette demande est dépassée. Merci de nous contacter pour en recevoir une nouvelle.' ],
 		];
 
 		ob_start();
@@ -304,9 +318,9 @@ class TSRP_Frontend {
 			$shown_mode = ( 'pending' === $d['status'] ) ? TSRP_Settings::mode() : $d['mode'];
 		}
 		if ( 'simulation' === $shown_mode ) {
-			echo '<div class="tsrp-testbar"><strong>Mode simulation</strong> – aucun compte Stripe, aucun débit : tout est imité sur le site.</div>';
+			echo '<div class="tsrp-testbar"><strong>' . esc_html( $t( 'Mode simulation' ) ) . '</strong> – ' . esc_html( $t( 'aucun compte Stripe, aucun débit : tout est imité sur le site.' ) ) . '</div>';
 		} elseif ( 'test' === $shown_mode ) {
-			echo '<div class="tsrp-testbar"><strong>Mode test</strong> – aucun débit réel. Carte de test : <code>4242 4242 4242 4242</code>, date d’expiration future, CVC au choix.</div>';
+			echo '<div class="tsrp-testbar"><strong>' . esc_html( $t( 'Mode test' ) ) . '</strong> – ' . sprintf( esc_html( $t( 'aucun débit réel. Carte de test : %s, date d’expiration future, CVC au choix.' ) ), '<code>4242 4242 4242 4242</code>' ) . '</div>';
 		}
 
 		echo '<div class="tsrp-card">';
@@ -315,44 +329,56 @@ class TSRP_Frontend {
 		}
 
 		if ( isset( $simple[ $view ] ) ) {
-			echo '<h1 class="tsrp-title">' . esc_html( $simple[ $view ][0] ) . '</h1>';
-			echo '<p class="tsrp-lead">' . esc_html( $simple[ $view ][1] ) . '</p>';
-			echo self::help_html(); // phpcs:ignore WordPress.Security.EscapeOutput
+			echo '<h1 class="tsrp-title">' . esc_html( $t( $simple[ $view ][0] ) ) . '</h1>';
+			echo '<p class="tsrp-lead">' . esc_html( $t( $simple[ $view ][1] ) ) . '</p>';
+			echo self::help_html( $l ); // phpcs:ignore WordPress.Security.EscapeOutput
 			echo '</div></div>';
 			return ob_get_clean();
 		}
 
-		$type_label = TSRP_Payments::type_label( $d['type'] );
+		$fmt        = function ( $cents ) use ( $d, $l ) {
+			return TSRP_Payments::format_amount( $cents, $d['currency'], $l );
+		};
+		$type_label = TSRP_I18n::type_label( $d['type'], $l );
 		$type_lower = function_exists( 'mb_strtolower' ) ? mb_strtolower( $type_label ) : strtolower( $type_label );
-		$amount     = TSRP_Payments::format_amount( $d['amount'], $d['currency'] );
+		$amount     = $fmt( $d['amount'] );
 		$tk         = TSRP_Mailer::tokens( $d );
-		$note_key   = ( 'caution' === $d['type'] ) ? 'note_caution' : 'note_acompte';
-		$note       = strtr( $o[ $note_key ], $tk );
-		$greeting   = 'Bonjour ' . $d['client_name'] . ',';
-
-		$cmode   = ( 'caution' === $d['type'] ) ? $d['caution_mode'] : 'payment';
-		$explain = TSRP_Mailer::caution_explain( $cmode, $amount );
-		$debited = TSRP_Payments::format_amount( $d['debited'], $d['currency'] );
+		$note       = strtr( TSRP_Mailer::setting_text( 'note', $d['type'], $l ), $tk );
+		$greeting   = TSRP_I18n::f( 'Bonjour %s,', $l, $d['client_name'] );
+		$cmode      = ( 'caution' === $d['type'] ) ? $d['caution_mode'] : 'payment';
+		$explain    = TSRP_Mailer::caution_explain( $cmode, $amount, $l );
+		$debited    = $fmt( $d['debited'] );
 
 		$table  = '<table class="tsrp-table"><tbody>';
-		$table .= self::row( 'Prestation', $d['label'] );
-		$table .= self::row( 'Type', $type_label );
+		$table .= self::row( $t( 'Prestation' ), $d['label'] );
+		$table .= self::row( $t( 'Type' ), $type_label );
 		if ( 'acompte' === $d['type'] && $d['total'] > 0 && $d['pct'] > 0 ) {
-			$table .= self::row( 'Calcul', str_replace( '.', ',', (string) $d['pct'] ) . ' % de ' . TSRP_Payments::format_amount( $d['total'], $d['currency'] ) );
+			$table .= self::row( $t( 'Calcul' ), TSRP_I18n::f( '%1$s %% de %2$s', $l, ( 'en' === $l ? (string) $d['pct'] : str_replace( '.', ',', (string) $d['pct'] ) ), $fmt( $d['total'] ) ) );
 		}
-		$table .= self::row( 'Référence', $d['ref'] );
-		$table .= self::row( 'Date de la demande', mysql2date( 'j F Y', $d['created'] ) );
+		$table .= self::row( $t( 'Référence' ), $d['ref'] );
+		$table .= self::row( $t( 'Date de la demande' ), TSRP_I18n::date( $d['created'], $l ) );
+		if ( 'pay' === $view && '' !== $d['due'] ) {
+			$table .= self::row( $t( 'À régler avant le' ), TSRP_I18n::date( $d['due'], $l ) );
+		}
 		if ( 'paid' === $view && $d['paid_at'] ) {
-			$table .= self::row( 'Payé le', mysql2date( 'j F Y', $d['paid_at'] ) );
+			$table .= self::row( $t( 'Payé le' ), TSRP_I18n::date( $d['paid_at'], $l ) );
+		}
+		if ( $d['refunded'] ) {
+			$table .= self::row( $t( 'Montant remboursé' ), $fmt( $d['refunded'] ) );
 		}
 		$table .= '</tbody></table>';
+
+		$receipt = '';
+		if ( '' !== $d['token'] && TSRP_Receipt::available( $d ) ) {
+			$receipt = '<p class="tsrp-receipt"><a href="' . esc_url( add_query_arg( 'tsrp_receipt', '1', self::payment_url( $d['token'] ) ) ) . '" target="_blank" rel="noopener">' . self::doc_icon() . esc_html( $t( 'Télécharger le reçu (PDF)' ) ) . '</a></p>';
+		}
 
 		switch ( $view ) {
 			case 'paid':
 				echo self::check_icon(); // phpcs:ignore WordPress.Security.EscapeOutput
-				echo '<h1 class="tsrp-title">Merci, paiement bien reçu</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' nous avons bien reçu votre ' . esc_html( $type_lower ) . ' de <strong>' . esc_html( $amount ) . '</strong>. Une confirmation vous a été envoyée par e-mail.</p>';
-				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Merci, paiement bien reçu' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . sprintf( esc_html( $t( '%1$s nous avons bien reçu votre %2$s de %3$s. Une confirmation vous a été envoyée par e-mail.' ) ), esc_html( $greeting ), esc_html( $type_lower ), '<strong>' . esc_html( $amount ) . '</strong>' ) . '</p>';
+				echo $table . $receipt; // phpcs:ignore WordPress.Security.EscapeOutput
 				if ( $note ) {
 					echo '<p class="tsrp-note">' . esc_html( $note ) . '</p>';
 				}
@@ -360,69 +386,75 @@ class TSRP_Frontend {
 
 			case 'processing':
 				echo self::check_icon(); // phpcs:ignore WordPress.Security.EscapeOutput
-				echo '<h1 class="tsrp-title">Merci !</h1>';
-				echo '<p class="tsrp-lead">Votre paiement est en cours de confirmation. Vous recevrez un e-mail dès qu’il sera validé : vous pouvez fermer cette page.</p>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Merci !' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . esc_html( $t( 'Votre paiement est en cours de confirmation. Vous recevrez un e-mail dès qu’il sera validé : vous pouvez fermer cette page.' ) ) . '</p>';
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'refunded':
-				echo '<h1 class="tsrp-title">Paiement remboursé</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' nous vous avons remboursé <strong>' . esc_html( $d['debited'] ? $debited : $amount ) . '</strong>. Selon votre banque, le crédit apparaît sous quelques jours ouvrés.</p>';
-				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
+				$back = $d['refunded'] ? $d['refunded'] : ( $d['debited'] ? $d['debited'] : $d['amount'] );
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Paiement remboursé' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . sprintf( esc_html( $t( '%1$s nous vous avons remboursé %2$s. Selon votre banque, le crédit apparaît sous quelques jours ouvrés.' ) ), esc_html( $greeting ), '<strong>' . esc_html( $fmt( $back ) ) . '</strong>' ) . '</p>';
+				echo $table . $receipt; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'authorized':
 			case 'card_saved':
 				echo self::check_icon(); // phpcs:ignore WordPress.Security.EscapeOutput
-				echo '<h1 class="tsrp-title">' . ( 'authorized' === $view ? 'Empreinte bancaire enregistrée' : 'Carte enregistrée' ) . '</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' merci, votre caution est bien en place. Une confirmation vous a été envoyée par e-mail.</p>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'authorized' === $view ? 'Empreinte bancaire enregistrée' : 'Carte enregistrée' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . esc_html( TSRP_I18n::f( '%s merci, votre caution est bien en place. Une confirmation vous a été envoyée par e-mail.', $l, $greeting ) ) . '</p>';
 				echo '<p class="tsrp-note">' . esc_html( $explain ) . '</p>';
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'released':
 				echo self::check_icon(); // phpcs:ignore WordPress.Security.EscapeOutput
-				echo '<h1 class="tsrp-title">Caution libérée</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' votre caution de <strong>' . esc_html( $amount ) . '</strong> est libérée : aucun montant n’a été débité.</p>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Caution libérée' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . sprintf( esc_html( $t( '%1$s votre caution de %2$s est libérée : aucun montant n’a été débité.' ) ), esc_html( $greeting ), '<strong>' . esc_html( $amount ) . '</strong>' ) . '</p>';
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'debited':
-				echo '<h1 class="tsrp-title">Caution débitée</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' <strong>' . esc_html( $debited ) . '</strong> ont été débités sur votre caution de ' . esc_html( $amount ) . ' (casse ou éléments manquants). Contactez-nous pour toute question.</p>';
-				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Caution débitée' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . sprintf( esc_html( $t( '%1$s %2$s ont été débités sur votre caution de %3$s (casse ou éléments manquants). Contactez-nous pour toute question.' ) ), esc_html( $greeting ), '<strong>' . esc_html( $debited ) . '</strong>', esc_html( $amount ) ) . '</p>';
+				echo $table . $receipt; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'busy':
-				echo '<h1 class="tsrp-title">Opération en cours</h1>';
-				echo '<p class="tsrp-lead">Votre demande est en cours de traitement. Merci de revenir dans un instant.</p>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Opération en cours' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . esc_html( $t( 'Votre demande est en cours de traitement. Merci de revenir dans un instant.' ) ) . '</p>';
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				break;
 
 			case 'simulate':
-				echo '<span class="tsrp-badge">Simulation</span>';
-				echo '<h1 class="tsrp-title">Page de paiement de test</h1>';
-				echo '<p class="tsrp-lead">Cette page remplace la page Stripe en mode simulation. Aucune carte n’est demandée et rien n’est débité.</p>';
+				echo '<span class="tsrp-badge">' . esc_html( $t( 'Simulation' ) ) . '</span>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( 'Page de paiement de test' ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . esc_html( $t( 'Cette page remplace la page Stripe en mode simulation. Aucune carte n’est demandée et rien n’est débité.' ) ) . '</p>';
 				echo '<div class="tsrp-amount">' . esc_html( $amount ) . '</div>';
 				if ( '' !== $explain ) {
 					echo '<p class="tsrp-note">' . esc_html( $explain ) . '</p>';
 				}
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
-				echo '<form method="post" action="">' . wp_nonce_field( 'tsrp_sim_' . $d['id'], '_tsrp_sim', false, false );
-				echo '<button type="submit" name="tsrp_sim_action" value="pay" class="tsrp-btn">' . esc_html( 'carte' === $cmode ? 'Enregistrer la carte (simulation)' : ( 'empreinte' === $cmode ? 'Déposer l’empreinte (simulation)' : 'Payer (simulation)' ) ) . '</button>';
-				echo '<button type="submit" name="tsrp_sim_action" value="refuse" class="tsrp-btn tsrp-btn-secondary">Simuler un refus de la banque</button>';
+				echo '<form method="post" action="">' . wp_nonce_field( 'tsrp_sim_' . $d['id'], '_tsrp_sim', false, false ); // phpcs:ignore WordPress.Security.EscapeOutput
+				echo '<button type="submit" name="tsrp_sim_action" value="pay" class="tsrp-btn">' . esc_html( $t( 'carte' === $cmode ? 'Enregistrer la carte (simulation)' : ( 'empreinte' === $cmode ? 'Déposer l’empreinte (simulation)' : 'Payer (simulation)' ) ) ) . '</button>';
+				echo '<button type="submit" name="tsrp_sim_action" value="refuse" class="tsrp-btn tsrp-btn-secondary">' . esc_html( $t( 'Simuler un refus de la banque' ) ) . '</button>';
 				echo '</form>';
 				break;
 
 			default: // pay.
+				$titles = [
+					'caution' => 'Votre caution',
+					'solde'   => 'Règlement du solde',
+					'acompte' => 'Règlement de votre acompte',
+				];
 				echo '<span class="tsrp-badge">' . esc_html( $type_label ) . '</span>';
-				echo '<h1 class="tsrp-title">' . ( 'caution' === $d['type'] ? 'Votre caution' : 'Règlement de votre acompte' ) . '</h1>';
-				echo '<p class="tsrp-lead">' . esc_html( $greeting ) . ' voici le détail de votre demande.</p>';
+				echo '<h1 class="tsrp-title">' . esc_html( $t( isset( $titles[ $d['type'] ] ) ? $titles[ $d['type'] ] : $titles['acompte'] ) ) . '</h1>';
+				echo '<p class="tsrp-lead">' . esc_html( TSRP_I18n::f( '%s voici le détail de votre demande.', $l, $greeting ) ) . '</p>';
 				if ( $notice ) {
-					echo '<div class="tsrp-alert tsrp-alert-info">' . esc_html( $notice ) . '</div>';
+					echo '<div class="tsrp-alert tsrp-alert-info" role="status">' . esc_html( $notice ) . '</div>';
 				}
 				if ( $error ) {
-					echo '<div class="tsrp-alert tsrp-alert-error">' . esc_html( $error ) . '</div>';
+					echo '<div class="tsrp-alert tsrp-alert-error" role="alert">' . esc_html( $error ) . '</div>';
 				}
 				echo '<div class="tsrp-amount">' . esc_html( $amount ) . '</div>';
 				if ( '' !== $explain ) {
@@ -437,14 +469,18 @@ class TSRP_Frontend {
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				echo '<form method="post" action="">';
 				echo '<input type="hidden" name="tsrp_pay" value="1">';
-				$label = ( 'payment' === $cmode ) ? 'Payer ' . $amount . ' en toute sécurité' : TSRP_Mailer::cta_label( 'caution', $cmode, $amount );
+				$label = ( 'payment' === $cmode ) ? TSRP_I18n::f( 'Payer %s en toute sécurité', $l, $amount ) : TSRP_Mailer::cta_label( 'caution', $cmode, $amount, $l );
 				echo '<button type="submit" class="tsrp-btn">' . esc_html( $label ) . '</button>';
 				echo '</form>';
-				echo '<p class="tsrp-secure">' . self::lock_icon() . ' Paiement sécurisé par carte bancaire via Stripe. Nous ne conservons jamais vos coordonnées bancaires.</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
+				echo '<p class="tsrp-secure">' . self::lock_icon() . ' ' . esc_html( $t( 'Paiement sécurisé par carte bancaire via Stripe. Nous ne conservons jamais vos coordonnées bancaires.' ) ) . '</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
 		}
 
-		echo self::help_html(); // phpcs:ignore WordPress.Security.EscapeOutput
+		echo self::help_html( $l ); // phpcs:ignore WordPress.Security.EscapeOutput
 		echo '</div></div>';
 		return ob_get_clean();
+	}
+
+	private static function doc_icon() {
+		return '<svg class="tsrp-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5M9 13h6M9 17h6"/></svg>';
 	}
 }

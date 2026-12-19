@@ -162,7 +162,8 @@ class TSRP_Stripe {
 			return $session;
 		}
 
-		$type_label = TSRP_Payments::type_label( $d['type'] );
+		$lang       = $d['lang'];
+		$type_label = TSRP_I18n::type_label( $d['type'], $lang );
 		$name       = $type_label . ' – ' . ( '' !== $d['label'] ? $d['label'] : TSRP_Settings::get( 'brand_name' ) );
 		$name       = function_exists( 'mb_substr' ) ? mb_substr( $name, 0, 200 ) : substr( $name, 0, 200 );
 		$metadata   = [
@@ -172,7 +173,7 @@ class TSRP_Stripe {
 		];
 
 		$params = [
-			'locale'              => 'fr',
+			'locale'              => TSRP_I18n::checkout_locale( $lang ),
 			'client_reference_id' => (string) $payment_id,
 			'success_url'         => $page . $sep . 'tsrp_return=success&sid={CHECKOUT_SESSION_ID}',
 			'cancel_url'          => $page . $sep . 'tsrp_return=cancel',
@@ -209,10 +210,11 @@ class TSRP_Stripe {
 				'setup_intent_data'    => [ 'metadata' => $metadata ],
 				'custom_text'          => [
 					'submit' => [
-						'message' => sprintf(
+						'message' => TSRP_I18n::f(
 							'J’autorise %1$s à débiter cette carte du montant de la casse ou des éléments manquants constatés après la prestation, dans la limite de %2$s.',
+							$lang,
 							TSRP_Settings::get( 'brand_name' ),
-							TSRP_Payments::format_amount( $d['amount'], $d['currency'] )
+							TSRP_Payments::format_amount( $d['amount'], $d['currency'], $lang )
 						),
 					],
 				],
@@ -225,6 +227,8 @@ class TSRP_Stripe {
 			if ( 'empreinte' === $cmode ) {
 				$pi_data['capture_method'] = 'manual'; // Montant bloqué, pas débité.
 			}
+			// Pas de « payment_method_types » : Stripe propose les moyens activés dans le tableau
+			// de bord (carte, Apple Pay, Google Pay, SEPA…) compatibles avec ce paiement.
 			$params += [
 				'mode'                => 'payment',
 				'line_items'          => [
@@ -235,7 +239,7 @@ class TSRP_Stripe {
 							'unit_amount'  => (int) $d['amount'],
 							'product_data' => [
 								'name'        => $name,
-								'description' => 'Référence ' . $d['ref'],
+								'description' => TSRP_I18n::t( 'Référence', $lang ) . ' ' . $d['ref'],
 							],
 						],
 					],
@@ -269,16 +273,19 @@ class TSRP_Stripe {
 	}
 
 	/**
-	 * Rembourse intégralement un paiement (ou le montant débité d’une caution).
+	 * Rembourse tout ou partie d’un paiement Stripe.
 	 *
-	 * @return array|WP_Error
+	 * @param string $intent PaymentIntent remboursé.
+	 * @param int    $cents  Montant.
+	 * @param string $key    Clé d’idempotence propre à cette tentative.
+	 * @return array|WP_Error Remboursement.
 	 */
-	public static function refund( $payment_id ) {
-		if ( 'simulation' === TSRP_Payments::mode_of( $payment_id ) ) {
+	public static function refund_intent( $payment_id, $intent, $cents, $key ) {
+		$mode = TSRP_Payments::mode_of( $payment_id );
+		if ( 'simulation' === $mode ) {
 			return [ 'id' => self::sim_id( 're' ) ];
 		}
-		$intent = get_post_meta( $payment_id, '_tsrp_payment_intent', true );
-		if ( ! $intent ) {
+		if ( '' === (string) $intent ) {
 			return new WP_Error( 'tsrp_no_pi', 'Aucun paiement Stripe n’est associé à cette demande.' );
 		}
 		return self::request(
@@ -286,11 +293,12 @@ class TSRP_Stripe {
 			'refunds',
 			[
 				'payment_intent' => $intent,
+				'amount'         => (int) $cents,
 				'reason'         => 'requested_by_customer',
 				'metadata'       => [ 'tsrp_payment_id' => (string) $payment_id ],
 			],
-			TSRP_Payments::mode_of( $payment_id ),
-			'tsrp-refund-' . $payment_id . '-' . $intent
+			$mode,
+			$key
 		);
 	}
 

@@ -207,6 +207,12 @@
 	max-width: 980px;
 }
 
+.tsrp-form *,
+.tsrp-form *::before,
+.tsrp-form *::after {
+	box-sizing: border-box;
+}
+
 .tsrp-fieldset {
 	margin: 0;
 	padding: 18px 2px 20px;

@@ -19,7 +19,10 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 | `includes/class-tsrp-stripe.php` | Appels Stripe (Checkout, remboursement, débit, libération, expiration de session) et équivalents en simulation |
 | `includes/class-tsrp-webhook.php` | `/?tsrp-webhook=1` : signature HMAC, événements `checkout.session.*`, `charge.refunded`, `payment_intent.*` |
 | `includes/class-tsrp-frontend.php` | Page client `/paiement/{jeton}/`, vues par statut, simulation |
-| `includes/class-tsrp-mailer.php` | E-mails HTML (tableaux, styles en ligne) + version texte |
+| `includes/class-tsrp-mailer.php` | E-mails HTML (tableaux, styles en ligne) + version texte, relances, reçu en pièce jointe |
+| `includes/class-tsrp-cron.php` | Tâche horaire : relances, date limite, empreintes qui expirent, opérations à vérifier |
+| `includes/class-tsrp-receipt.php` | Reçu PDF écrit à la main (Helvetica, WinAnsi), sans bibliothèque |
+| `includes/class-tsrp-i18n.php` | Textes client FR/EN (`TSRP_I18n::t()`, `f()`), dates et libellés |
 | `assets/css/admin.css`, `assets/js/admin.js` | Back office |
 | `assets/css/frontend.css` | Page client (tout préfixé `.tsrp-`) |
 
@@ -27,6 +30,9 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 
 - Métadonnées préfixées `_tsrp_` ; tout passe par `TSRP_Payments::data()`.
 - Montants en **centimes** (int). Saisie via `TSRP_Payments::parse_amount()` (même logique dans `admin.js`).
+- Types : `acompte`, `solde`, `caution`. Dossier : `_tsrp_dossier` (id de la demande d'origine) ; `dossier_ids()`, `dossier_paid()`, `dossier_total()`.
+- Remboursements : `_tsrp_refunded_amount` (cumul) ; cautions débitées en plusieurs fois : `_tsrp_debits` (un élément par débit, avec sa part remboursée).
+- Langue du client : `_tsrp_lang` (`fr`|`en`). Tout texte vu par le client passe par `TSRP_I18n` ; toute nouvelle phrase française doit avoir sa traduction dans `TSRP_I18n::en()`.
 - Statuts : `pending`, `paid`, `authorized`, `card_saved`, `processing`, `debited`, `released`, `refunded`, `cancelled`. Changement **uniquement** par `TSRP_Payments::transition( $id, $from, $to )` (atomique, évite les doubles traitements webhook / retour client).
 - Modes : `simulation`, `test`, `live`. Le mode d'une demande est celui de la session payée (`TSRP_Stripe::session_mode()`).
 - Sessions Checkout ouvertes : `_tsrp_sessions` (`sessions()`, `add_session()`, `expire_sessions()`). Toute modification du montant, du type ou du mode de caution ferme les sessions ouvertes.

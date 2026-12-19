@@ -22,16 +22,31 @@ class TSRP_Mailer {
 	/* ------------------------------------------------------------------ */
 
 	public static function tokens( array $d ) {
-		$type = TSRP_Payments::type_label( $d['type'] );
+		$lang = isset( $d['lang'] ) ? $d['lang'] : 'fr';
+		$type = TSRP_I18n::type_label( $d['type'], $lang );
 		return [
 			'{client_name}' => $d['client_name'],
 			'{type}'        => function_exists( 'mb_strtolower' ) ? mb_strtolower( $type ) : strtolower( $type ),
 			'{Type}'        => $type,
-			'{amount}'      => TSRP_Payments::format_amount( $d['amount'], $d['currency'] ),
+			'{amount}'      => TSRP_Payments::format_amount( $d['amount'], $d['currency'], $lang ),
 			'{label}'       => $d['label'],
 			'{reference}'   => $d['ref'],
 			'{brand}'       => TSRP_Settings::get( 'brand_name' ),
 		];
+	}
+
+	/**
+	 * Texte modifiable des réglages (subject|intro|note) pour un type et une langue ;
+	 * le texte français sert de secours.
+	 */
+	public static function setting_text( $key, $type, $lang ) {
+		$o    = TSRP_Settings::all();
+		$type = in_array( $type, [ 'acompte', 'solde', 'caution' ], true ) ? $type : 'acompte';
+		$base = $key . '_' . $type;
+		if ( 'en' === $lang && ! empty( $o[ $base . '_en' ] ) ) {
+			return (string) $o[ $base . '_en' ];
+		}
+		return isset( $o[ $base ] ) ? (string) $o[ $base ] : '';
 	}
 
 	private static function lines( $text ) {
@@ -77,7 +92,7 @@ class TSRP_Mailer {
 	/**
 	 * Envoi via wp_mail (donc via votre extension SMTP).
 	 */
-	private static function deliver( $to, $subject, array $parts ) {
+	private static function deliver( $to, $subject, array $parts, array $attachments = [] ) {
 		$o = TSRP_Settings::all();
 
 		$headers = [ 'Content-Type: text/html; charset=UTF-8' ];
@@ -93,7 +108,7 @@ class TSRP_Mailer {
 		add_filter( 'wp_mail_from_name', [ __CLASS__, 'filter_from_name' ] );
 		add_action( 'wp_mail_failed', [ __CLASS__, 'capture_error' ] );
 
-		$sent = wp_mail( $to, $subject, $parts['html'], $headers );
+		$sent = wp_mail( $to, $subject, $parts['html'], $headers, $attachments );
 
 		remove_action( 'phpmailer_init', [ __CLASS__, 'set_alt_body' ] );
 		remove_filter( 'wp_mail_from_name', [ __CLASS__, 'filter_from_name' ] );
@@ -244,9 +259,11 @@ class TSRP_Mailer {
 
 	private static function common_notes( array $d, $with_terms = true ) {
 		$o     = TSRP_Settings::all();
+		$lang  = isset( $d['lang'] ) ? $d['lang'] : 'fr';
 		$notes = [];
 		if ( $with_terms && ! empty( $o['terms_url'] ) ) {
-			$notes[] = '<a href="' . esc_url( $o['terms_url'] ) . '" style="color:inherit;">' . esc_html( $o['terms_label'] ) . '</a>';
+			$label   = ( 'en' === $lang && ! empty( $o['terms_label_en'] ) ) ? $o['terms_label_en'] : $o['terms_label'];
+			$notes[] = '<a href="' . esc_url( $o['terms_url'] ) . '" style="color:inherit;">' . esc_html( $label ) . '</a>';
 		}
 		return $notes;
 	}
@@ -255,54 +272,80 @@ class TSRP_Mailer {
 		return ( 'live' !== $d['mode'] ) ? '[' . TSRP_Settings::mode_label( $d['mode'] ) . '] ' : '';
 	}
 
+	/** Lignes du récapitulatif communes à tous les e-mails client. */
+	private static function base_rows( array $d ) {
+		$l    = $d['lang'];
+		$rows = [
+			TSRP_I18n::t( 'Prestation', $l ) => $d['label'],
+			TSRP_I18n::t( 'Type', $l )       => TSRP_I18n::type_label( $d['type'], $l ),
+		];
+		if ( 'acompte' === $d['type'] && $d['total'] > 0 && $d['pct'] > 0 ) {
+			$rows[ TSRP_I18n::t( 'Calcul', $l ) ] = TSRP_I18n::f( '%1$s %% de %2$s', $l, ( 'en' === $l ? (string) $d['pct'] : str_replace( '.', ',', (string) $d['pct'] ) ), TSRP_Payments::format_amount( $d['total'], $d['currency'], $l ) );
+		}
+		$rows[ TSRP_I18n::t( 'Montant', $l ) ] = TSRP_Payments::format_amount( $d['amount'], $d['currency'], $l );
+		return $rows;
+	}
+
 	/* ------------------------------------------------------------------ */
 	/* Envois                                                              */
 	/* ------------------------------------------------------------------ */
 
 	/**
-	 * Demande de paiement envoyée au client.
+	 * Demande de paiement envoyée au client (ou relance).
 	 */
-	public static function send_request( $id ) {
+	public static function send_request( $id, $reminder = false ) {
 		$d = TSRP_Payments::data( $id );
 		if ( ! is_email( $d['client_email'] ) || $d['amount'] < 50 || '' === $d['token'] ) {
 			self::$last_error = 'Informations client ou montant incomplets.';
 			return false;
 		}
 
-		$o      = TSRP_Settings::all();
+		$l      = $d['lang'];
 		$tk     = self::tokens( $d );
-		$type   = ( 'caution' === $d['type'] ) ? 'caution' : 'acompte';
-		$amount = TSRP_Payments::format_amount( $d['amount'], $d['currency'] );
+		$type   = $d['type'];
+		$amount = TSRP_Payments::format_amount( $d['amount'], $d['currency'], $l );
 		$url    = TSRP_Frontend::payment_url( $d['token'] );
 
 		$cmode   = ( 'caution' === $type ) ? $d['caution_mode'] : 'payment';
 		$notes   = [];
-		$explain = self::caution_explain( $cmode, $amount );
+		$explain = self::caution_explain( $cmode, $amount, $l );
 		if ( '' !== $explain ) {
 			$notes[] = esc_html( $explain );
 		}
-		$notes[] = esc_html( strtr( $o[ 'note_' . $type ], $tk ) );
-		$notes[] = 'Ce lien est personnel et sécurisé. Le paiement par carte est traité par Stripe : nous ne conservons jamais vos coordonnées bancaires.';
+		$notes[] = esc_html( strtr( self::setting_text( 'note', $type, $l ), $tk ) );
+		$notes[] = esc_html( TSRP_I18n::t( 'Ce lien est personnel et sécurisé. Le paiement par carte est traité par Stripe : nous ne conservons jamais vos coordonnées bancaires.', $l ) );
 		foreach ( self::common_notes( $d ) as $n ) {
 			$notes[] = $n;
 		}
 
+		$titles = [
+			'caution' => 'Votre demande de caution',
+			'solde'   => 'Votre demande de solde',
+			'acompte' => 'Votre demande d’acompte',
+		];
+		$title  = TSRP_I18n::t( isset( $titles[ $type ] ) ? $titles[ $type ] : $titles['acompte'], $l );
+		$paras  = self::lines( strtr( self::setting_text( 'intro', $type, $l ), $tk ) );
+		if ( $reminder ) {
+			$title = TSRP_I18n::f( 'Rappel : %s', $l, $title );
+			array_unshift( $paras, TSRP_I18n::t( 'Petit rappel : cette demande n’est pas encore réglée.', $l ) );
+		}
+
+		$rows = self::base_rows( $d );
+		if ( '' !== $d['due'] ) {
+			$rows[ TSRP_I18n::t( 'À régler avant le', $l ) ] = TSRP_I18n::date( $d['due'], $l );
+		}
+		$rows[ TSRP_I18n::t( 'Référence', $l ) ] = $d['ref'];
+
 		$parts = self::build(
 			[
-				'title'      => ( 'caution' === $type ) ? 'Votre demande de caution' : 'Votre demande d’acompte',
-				'preheader'  => $d['type'] ? TSRP_Payments::type_label( $d['type'] ) . ' de ' . $amount . ' – lien de paiement sécurisé' : '',
-				'greeting'   => 'Bonjour ' . $d['client_name'] . ',',
-				'paragraphs' => self::lines( strtr( $o[ 'intro_' . $type ], $tk ) ),
-				'quote'      => $d['message'],
-				'rows'       => [
-					'Prestation' => $d['label'],
-					'Type'       => TSRP_Payments::type_label( $d['type'] ),
-					'Calcul'     => ( 'acompte' === $d['type'] && $d['total'] > 0 && $d['pct'] > 0 ) ? str_replace( '.', ',', (string) $d['pct'] ) . ' % de ' . TSRP_Payments::format_amount( $d['total'], $d['currency'] ) : '',
-					'Montant'    => $amount,
-					'Référence'  => $d['ref'],
-				],
+				'title'      => $title,
+				'preheader'  => TSRP_I18n::f( '%1$s de %2$s – lien de paiement sécurisé', $l, TSRP_I18n::type_label( $type, $l ), $amount ),
+				'greeting'   => TSRP_I18n::f( 'Bonjour %s,', $l, $d['client_name'] ),
+				'paragraphs' => $paras,
+				'quote'      => $reminder ? '' : $d['message'],
+				'rows'       => $rows,
 				'cta'        => [
-					'label' => self::cta_label( $type, $cmode, $amount ),
+					'label' => self::cta_label( $type, $cmode, $amount, $l ),
 					'url'   => $url,
 				],
 				'notes'      => $notes,
@@ -310,12 +353,18 @@ class TSRP_Mailer {
 			]
 		);
 
-		$subject = self::subject_prefix( $d ) . strtr( $o[ 'subject_' . $type ], $tk );
-		$sent    = self::deliver( $d['client_email'], $subject, $parts );
+		$subject = strtr( self::setting_text( 'subject', $type, $l ), $tk );
+		if ( $reminder ) {
+			$subject = TSRP_I18n::f( 'Rappel : %s', $l, $subject );
+		}
+		$sent = self::deliver( $d['client_email'], self::subject_prefix( $d ) . $subject, $parts );
 
 		if ( $sent ) {
 			update_post_meta( $id, '_tsrp_email_sent_at', current_time( 'mysql' ) );
-			TSRP_Payments::log( $id, 'E-mail de demande envoyé à ' . $d['client_email'] . '.' );
+			if ( ! get_post_meta( $id, '_tsrp_first_sent_at', true ) ) {
+				update_post_meta( $id, '_tsrp_first_sent_at', current_time( 'mysql' ) );
+			}
+			TSRP_Payments::log( $id, ( $reminder ? 'Relance envoyée à ' : 'E-mail de demande envoyé à ' ) . $d['client_email'] . '.' );
 		} else {
 			TSRP_Payments::log( $id, 'Échec de l’envoi de l’e-mail à ' . $d['client_email'] . '. ' . self::$last_error );
 		}
@@ -325,109 +374,151 @@ class TSRP_Mailer {
 	/**
 	 * Explication de la caution selon son mode (page de paiement et e-mail).
 	 */
-	public static function caution_explain( $cmode, $amount ) {
+	public static function caution_explain( $cmode, $amount, $lang = 'fr' ) {
 		if ( 'empreinte' === $cmode ) {
-			return 'Empreinte bancaire : le montant de ' . $amount . ' est bloqué sur votre carte, mais pas débité. Il est libéré après la prestation, sauf casse ou éléments manquants.';
+			return TSRP_I18n::f( 'Empreinte bancaire : le montant de %s est bloqué sur votre carte, mais pas débité. Il est libéré après la prestation, sauf casse ou éléments manquants.', $lang, $amount );
 		}
 		if ( 'carte' === $cmode ) {
-			return 'Votre carte est simplement enregistrée : rien n’est débité ni bloqué. Seuls la casse ou les éléments manquants constatés pourront l’être, dans la limite de ' . $amount . '.';
+			return TSRP_I18n::f( 'Votre carte est simplement enregistrée : rien n’est débité ni bloqué. Seuls la casse ou les éléments manquants constatés pourront l’être, dans la limite de %s.', $lang, $amount );
 		}
 		return '';
 	}
 
-	public static function cta_label( $type, $cmode, $amount ) {
+	public static function cta_label( $type, $cmode, $amount, $lang = 'fr' ) {
+		if ( 'solde' === $type ) {
+			return TSRP_I18n::f( 'Régler le solde – %s', $lang, $amount );
+		}
 		if ( 'caution' !== $type ) {
-			return 'Régler l’acompte – ' . $amount;
+			return TSRP_I18n::f( 'Régler l’acompte – %s', $lang, $amount );
 		}
 		if ( 'empreinte' === $cmode ) {
-			return 'Déposer l’empreinte bancaire – ' . $amount;
+			return TSRP_I18n::f( 'Déposer l’empreinte bancaire – %s', $lang, $amount );
 		}
 		if ( 'carte' === $cmode ) {
-			return 'Enregistrer ma carte pour la caution';
+			return TSRP_I18n::t( 'Enregistrer ma carte pour la caution', $lang );
 		}
-		return 'Régler la caution – ' . $amount;
+		return TSRP_I18n::f( 'Régler la caution – %s', $lang, $amount );
 	}
 
 	/**
 	 * E-mail au client à chaque étape : paiement reçu, empreinte déposée, carte enregistrée,
-	 * caution débitée ou libérée, remboursement.
+	 * caution débitée ou libérée, remboursement (total ou partiel).
+	 *
+	 * @param array $ctx cents : montant du dernier débit ou remboursement ; event : refund_partial.
 	 */
-	public static function send_status_client( $id ) {
+	public static function send_status_client( $id, array $ctx = [] ) {
 		$o = TSRP_Settings::all();
 		$d = TSRP_Payments::data( $id );
 		if ( ! is_email( $d['client_email'] ) ) {
 			return false;
 		}
-		if ( 'refunded' === $d['status'] && empty( $o['email_on_refund'] ) ) {
+		$l     = $d['lang'];
+		$event = isset( $ctx['event'] ) ? $ctx['event'] : $d['status'];
+		if ( in_array( $event, [ 'refunded', 'refund_partial' ], true ) && empty( $o['email_on_refund'] ) ) {
 			return false;
 		}
 		$tk      = self::tokens( $d );
-		$type    = ( 'caution' === $d['type'] ) ? 'caution' : 'acompte';
-		$amount  = TSRP_Payments::format_amount( $d['amount'], $d['currency'] );
-		$debited = TSRP_Payments::format_amount( $d['debited'], $d['currency'] );
+		$fmt     = function ( $cents ) use ( $d, $l ) {
+			return TSRP_Payments::format_amount( $cents, $d['currency'], $l );
+		};
+		$amount  = $fmt( $d['amount'] );
+		$cents   = isset( $ctx['cents'] ) ? (int) $ctx['cents'] : 0;
 		$notes   = [];
+		$attach  = false;
 
-		switch ( $d['status'] ) {
+		switch ( $event ) {
 			case 'paid':
-				$title   = 'Paiement bien reçu';
-				$paras   = [ ( 'caution' === $type ) ? 'Nous avons bien reçu votre caution de ' . $amount . '. Merci !' : 'Nous avons bien reçu votre acompte de ' . $amount . '. Merci pour votre confiance !' ];
-				$notes[] = esc_html( strtr( $o[ 'note_' . $type ], $tk ) );
-				$subject = 'Paiement bien reçu';
+				$title   = TSRP_I18n::t( 'Paiement bien reçu', $l );
+				$keys    = [
+					'caution' => 'Nous avons bien reçu votre caution de %s. Merci !',
+					'solde'   => 'Nous avons bien reçu votre règlement du solde de %s. Merci pour votre confiance !',
+					'acompte' => 'Nous avons bien reçu votre acompte de %s. Merci pour votre confiance !',
+				];
+				$paras   = [ TSRP_I18n::f( isset( $keys[ $d['type'] ] ) ? $keys[ $d['type'] ] : $keys['acompte'], $l, $amount ), TSRP_I18n::t( 'Votre reçu est joint à cet e-mail (PDF).', $l ) ];
+				$notes[] = esc_html( strtr( self::setting_text( 'note', $d['type'], $l ), $tk ) );
+				$subject = $title;
+				$attach  = true;
 				break;
 			case 'authorized':
-				$title   = 'Empreinte bancaire enregistrée';
-				$paras   = [ 'Merci ! Votre empreinte bancaire de ' . $amount . ' est bien enregistrée. Ce montant est bloqué sur votre carte, mais il n’est pas débité.', 'Il sera libéré après la prestation, sauf casse ou éléments manquants.' ];
-				$notes[] = esc_html( strtr( $o['note_caution'], $tk ) );
-				$subject = 'Votre caution est enregistrée';
+				$title   = TSRP_I18n::t( 'Empreinte bancaire enregistrée', $l );
+				$paras   = [ TSRP_I18n::f( 'Merci ! Votre empreinte bancaire de %s est bien enregistrée. Ce montant est bloqué sur votre carte, mais il n’est pas débité.', $l, $amount ), TSRP_I18n::t( 'Il sera libéré après la prestation, sauf casse ou éléments manquants.', $l ) ];
+				$notes[] = esc_html( strtr( self::setting_text( 'note', 'caution', $l ), $tk ) );
+				$subject = TSRP_I18n::t( 'Votre caution est enregistrée', $l );
 				break;
 			case 'card_saved':
-				$title   = 'Carte enregistrée pour la caution';
-				$paras   = [ 'Merci ! Votre carte est bien enregistrée pour la caution. Rien n’a été débité.', 'Seuls la casse ou les éléments manquants constatés après la prestation pourraient l’être, dans la limite de ' . $amount . '. Nous vous préviendrons dans ce cas.' ];
-				$notes[] = esc_html( strtr( $o['note_caution'], $tk ) );
-				$subject = 'Votre caution est enregistrée';
+				$title   = TSRP_I18n::t( 'Carte enregistrée pour la caution', $l );
+				$paras   = [ TSRP_I18n::t( 'Merci ! Votre carte est bien enregistrée pour la caution. Rien n’a été débité.', $l ), TSRP_I18n::f( 'Seuls la casse ou les éléments manquants constatés après la prestation pourraient l’être, dans la limite de %s. Nous vous préviendrons dans ce cas.', $l, $amount ) ];
+				$notes[] = esc_html( strtr( self::setting_text( 'note', 'caution', $l ), $tk ) );
+				$subject = TSRP_I18n::t( 'Votre caution est enregistrée', $l );
 				break;
 			case 'debited':
-				$title   = 'Débit de la caution';
-				$paras   = [ 'Suite à la prestation, nous avons débité ' . $debited . ' sur votre caution de ' . $amount . ' (casse ou éléments manquants).', 'N’hésitez pas à nous contacter pour toute question.' ];
-				$subject = 'Débit de votre caution';
+				$title   = TSRP_I18n::t( 'Débit de la caution', $l );
+				$paras   = [ TSRP_I18n::f( 'Suite à la prestation, nous avons débité %1$s sur votre caution de %2$s (casse ou éléments manquants).', $l, $fmt( $cents ? $cents : $d['debited'] ), $amount ), TSRP_I18n::t( 'N’hésitez pas à nous contacter pour toute question.', $l ) ];
+				$subject = TSRP_I18n::t( 'Débit de votre caution', $l );
+				$attach  = true;
 				break;
 			case 'released':
-				$title   = 'Caution libérée';
-				$paras   = [ 'Bonne nouvelle : votre caution de ' . $amount . ' est libérée. Aucun montant n’a été débité.', 'Merci encore pour votre confiance !' ];
-				$subject = 'Votre caution est libérée';
+				$title   = TSRP_I18n::t( 'Caution libérée', $l );
+				$paras   = [ TSRP_I18n::f( 'Bonne nouvelle : votre caution de %s est libérée. Aucun montant n’a été débité.', $l, $amount ), TSRP_I18n::t( 'Merci encore pour votre confiance !', $l ) ];
+				$subject = TSRP_I18n::t( 'Votre caution est libérée', $l );
 				break;
 			case 'refunded':
-				$back    = $d['debited'] ? $debited : $amount;
-				$title   = 'Remboursement effectué';
-				$paras   = [ 'Nous avons remboursé ' . $back . ' sur le moyen de paiement utilisé. Selon votre banque, le crédit apparaît sur votre compte sous quelques jours ouvrés.' ];
-				$subject = 'Remboursement effectué';
+			case 'refund_partial':
+				$back    = $cents ? $cents : ( $d['refunded'] ? $d['refunded'] : ( $d['debited'] ? $d['debited'] : $d['amount'] ) );
+				$title   = TSRP_I18n::t( 'Remboursement effectué', $l );
+				$paras   = [ TSRP_I18n::f( 'Nous avons remboursé %s sur le moyen de paiement utilisé. Selon votre banque, le crédit apparaît sur votre compte sous quelques jours ouvrés.', $l, $fmt( $back ) ) ];
+				$subject = $title;
 				break;
 			default:
 				return false;
 		}
 
-		$rows = [
-			'Prestation' => $d['label'],
-			'Type'       => TSRP_Payments::type_label( $d['type'] ),
-			'Montant'    => $amount,
-		];
+		$rows = self::base_rows( $d );
 		if ( $d['debited'] ) {
-			$rows['Montant débité'] = $debited;
+			$rows[ TSRP_I18n::t( 'Montant débité', $l ) ] = $fmt( $d['debited'] );
 		}
-		$rows['Référence'] = $d['ref'];
+		if ( $d['refunded'] ) {
+			$rows[ TSRP_I18n::t( 'Montant remboursé', $l ) ] = $fmt( $d['refunded'] );
+		}
+		$rows[ TSRP_I18n::t( 'Référence', $l ) ] = $d['ref'];
 
 		$parts = self::build(
 			[
 				'title'      => $title,
 				'preheader'  => $paras[0],
-				'greeting'   => 'Bonjour ' . $d['client_name'] . ',',
+				'greeting'   => TSRP_I18n::f( 'Bonjour %s,', $l, $d['client_name'] ),
 				'paragraphs' => $paras,
 				'rows'       => $rows,
 				'notes'      => $notes,
 				'test'       => ( 'live' !== $d['mode'] ),
 			]
 		);
-		return self::deliver( $d['client_email'], self::subject_prefix( $d ) . $subject . ' – ' . $o['brand_name'], $parts );
+
+		$files = [];
+		if ( $attach ) {
+			$file = TSRP_Receipt::write_temp( $id );
+			if ( $file ) {
+				$files[] = $file;
+			} else {
+				// Pas de pièce jointe : on retire la phrase qui l’annonce.
+				$parts = self::build(
+					[
+						'title'      => $title,
+						'preheader'  => $paras[0],
+						'greeting'   => TSRP_I18n::f( 'Bonjour %s,', $l, $d['client_name'] ),
+						'paragraphs' => array_slice( $paras, 0, 1 ),
+						'rows'       => $rows,
+						'notes'      => $notes,
+						'test'       => ( 'live' !== $d['mode'] ),
+					]
+				);
+			}
+		}
+		$sent = self::deliver( $d['client_email'], self::subject_prefix( $d ) . $subject . ' – ' . $o['brand_name'], $parts, $files );
+		foreach ( $files as $file ) {
+			wp_delete_file( $file );
+		}
+		return $sent;
 	}
 
 	/** Compatibilité avec la version 1.0. */
@@ -445,17 +536,19 @@ class TSRP_Mailer {
 		}
 		$d      = TSRP_Payments::data( $id );
 		$amount = TSRP_Payments::format_amount( $d['amount'], $d['currency'] );
+		$status = TSRP_Payments::status_label( $d['status'] );
+		$type   = TSRP_Payments::type_label( $d['type'] );
 
 		$parts = self::build(
 			[
-				'title'      => TSRP_Payments::status_label( $d['status'] ),
-				'preheader'  => TSRP_Payments::type_label( $d['type'] ) . ' de ' . $amount . ' – ' . $d['client_name'],
-				'paragraphs' => [ TSRP_Payments::type_label( $d['type'] ) . ' de ' . $amount . ' – ' . $d['client_name'] . ' : ' . ( function_exists( 'mb_strtolower' ) ? mb_strtolower( TSRP_Payments::status_label( $d['status'] ) ) : strtolower( TSRP_Payments::status_label( $d['status'] ) ) ) . '.' ],
+				'title'      => $status,
+				'preheader'  => $type . ' de ' . $amount . ' – ' . $d['client_name'],
+				'paragraphs' => [ $type . ' de ' . $amount . ' – ' . $d['client_name'] . ' : ' . ( function_exists( 'mb_strtolower' ) ? mb_strtolower( $status ) : strtolower( $status ) ) . '.' ],
 				'rows'       => [
 					'Client'     => $d['client_name'],
 					'E-mail'     => $d['client_email'],
 					'Prestation' => $d['label'],
-					'Type'       => TSRP_Payments::type_label( $d['type'] ),
+					'Type'       => $type,
 					'Montant'    => $amount,
 					'Référence'  => $d['ref'],
 				],
@@ -467,11 +560,37 @@ class TSRP_Mailer {
 			]
 		);
 
-		return self::deliver(
-			$o['notify_email'],
-			self::subject_prefix( $d ) . TSRP_Payments::status_label( $d['status'] ) . ' – ' . TSRP_Payments::type_label( $d['type'] ) . ' ' . $amount . ' – ' . $d['client_name'],
-			$parts
+		return self::deliver( $o['notify_email'], self::subject_prefix( $d ) . $status . ' – ' . $type . ' ' . $amount . ' – ' . $d['client_name'], $parts );
+	}
+
+	/**
+	 * Avertissement à l’administrateur (empreinte bientôt expirée…).
+	 */
+	public static function send_admin_notice( $id, $title, $text ) {
+		$o = TSRP_Settings::all();
+		if ( ! is_email( $o['notify_email'] ) ) {
+			return false;
+		}
+		$d     = TSRP_Payments::data( $id );
+		$parts = self::build(
+			[
+				'title'      => $title,
+				'preheader'  => $text,
+				'paragraphs' => [ $text ],
+				'rows'       => [
+					'Client'     => $d['client_name'],
+					'Prestation' => $d['label'],
+					'Montant'    => TSRP_Payments::format_amount( $d['amount'], $d['currency'] ),
+					'Référence'  => $d['ref'],
+				],
+				'cta'        => [
+					'label' => 'Ouvrir la demande',
+					'url'   => admin_url( 'post.php?post=' . (int) $id . '&action=edit' ),
+				],
+				'test'       => ( 'live' !== $d['mode'] ),
+			]
 		);
+		return self::deliver( $o['notify_email'], self::subject_prefix( $d ) . $title . ' – ' . $d['ref'] . ' – ' . $d['client_name'], $parts );
 	}
 
 	/**
@@ -489,19 +608,20 @@ class TSRP_Mailer {
 			'currency'    => $o['currency'],
 			'label'       => 'Prestation de démonstration – 12 juin 2027',
 			'ref'         => 'TSR-0000',
+			'lang'        => 'fr',
 		];
 		$tk     = self::tokens( $sample );
 		$amount = TSRP_Payments::format_amount( 50000, $o['currency'] );
 
-		$notes   = [ esc_html( strtr( $o['note_acompte'], $tk ) ), 'Ce lien est personnel et sécurisé. Le paiement par carte est traité par Stripe : nous ne conservons jamais vos coordonnées bancaires.' ];
-		$notes   = array_merge( $notes, self::common_notes( [] ) );
-		$parts   = self::build(
+		$notes = [ esc_html( strtr( $o['note_acompte'], $tk ) ), 'Ce lien est personnel et sécurisé. Le paiement par carte est traité par Stripe : nous ne conservons jamais vos coordonnées bancaires.' ];
+		$notes = array_merge( $notes, self::common_notes( [] ) );
+		$parts = self::build(
 			[
 				'title'      => 'Votre demande d’acompte',
 				'preheader'  => 'Exemple d’e-mail de demande de paiement',
 				'greeting'   => 'Bonjour ' . $sample['client_name'] . ',',
 				'paragraphs' => self::lines( strtr( $o['intro_acompte'], $tk ) ),
-				'quote'      => 'Nous sommes ravis de préparer ce beau jour avec vous !',
+				'quote'      => 'Au plaisir de préparer cette journée avec vous.',
 				'rows'       => [
 					'Prestation' => $sample['label'],
 					'Type'       => 'Acompte',

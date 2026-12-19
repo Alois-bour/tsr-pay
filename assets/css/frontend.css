@@ -330,3 +330,27 @@ body.tsrp-standalone {
 		width: 46%;
 	}
 }
+
+/* Reçu */
+.tsrp-page .tsrp-receipt {
+	margin: -8px 0 22px;
+}
+
+.tsrp-page .tsrp-receipt a {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 44px;
+	padding: 10px 18px;
+	border: 1px solid var(--tsrp-line, #d9cfc2);
+	color: var(--tsrp-text, #121212);
+	font-family: var(--tsrp-font-ui, inherit), "Helvetica Neue", Arial, sans-serif;
+	font-size: 12px;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	text-decoration: none;
+}
+
+.tsrp-page .tsrp-receipt a:hover {
+	background: var(--tsrp-soft, #f7f3ee);
+}

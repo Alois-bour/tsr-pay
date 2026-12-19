@@ -181,6 +181,9 @@ class TSRP_Webhook {
 		return is_wp_error( $res ) ? 'erreur : ' . $res->get_error_message() : 'ok : ' . $res['state'];
 	}
 
+	/**
+	 * Remboursement constaté chez Stripe (depuis le site ou depuis le tableau de bord Stripe).
+	 */
 	private static function charge_refunded( array $charge ) {
 		$intent = isset( $charge['payment_intent'] ) ? (string) $charge['payment_intent'] : '';
 		if ( '' === $intent ) {
@@ -188,15 +191,41 @@ class TSRP_Webhook {
 		}
 		$id = TSRP_Payments::find_id_by_meta( '_tsrp_payment_intent', $intent );
 		if ( ! $id ) {
+			$id = TSRP_Payments::find_id_by_debit( $intent );
+		}
+		if ( ! $id ) {
 			return 'ignoré : demande introuvable';
 		}
 
-		if ( ! empty( $charge['refunded'] ) ) {
-			TSRP_Payments::mark_refunded( $id );
+		$d        = TSRP_Payments::data( $id );
+		$refunded = isset( $charge['amount_refunded'] ) ? (int) $charge['amount_refunded'] : 0;
+		$debited  = ( 'debited' === $d['status'] || ( 'refunded' === $d['status'] && $d['debited'] ) );
+
+		// Total remboursé d’après Stripe, débit par débit pour une caution.
+		if ( $debited ) {
+			$debits = TSRP_Payments::debits( $d );
+			foreach ( $debits as $i => $debit ) {
+				if ( $debit['intent'] === $intent ) {
+					$debits[ $i ]['refunded'] = max( (int) $debit['refunded'], $refunded );
+				}
+			}
+			update_post_meta( $id, '_tsrp_debits', $debits );
+			$total = array_sum( wp_list_pluck( $debits, 'refunded' ) );
+			$full  = $total >= $d['debited'];
 		} else {
-			$refunded = isset( $charge['amount_refunded'] ) ? (int) $charge['amount_refunded'] : 0;
-			$currency = isset( $charge['currency'] ) ? $charge['currency'] : 'eur';
-			TSRP_Payments::log( $id, 'Remboursement partiel détecté dans Stripe : ' . TSRP_Payments::format_amount( $refunded, $currency ) . '.' );
+			$total = $refunded;
+			$full  = ! empty( $charge['refunded'] ) || $total >= $d['amount'];
+		}
+
+		if ( $total <= $d['refunded'] ) {
+			return 'ok : déjà enregistré';
+		}
+		update_post_meta( $id, '_tsrp_refunded_amount', $total );
+		$diff = $total - $d['refunded'];
+		if ( $full ) {
+			TSRP_Payments::mark_refunded( $id, $diff );
+		} else {
+			TSRP_Payments::log( $id, 'Remboursement partiel constaté dans Stripe : ' . TSRP_Payments::format_amount( $diff, $d['currency'] ) . ' (total remboursé : ' . TSRP_Payments::format_amount( $total, $d['currency'] ) . ').' );
 		}
 		return 'ok';
 	}

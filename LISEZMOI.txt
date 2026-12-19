@@ -1,4 +1,4 @@
-PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.2.0)
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.3.0)
 ================================================
 
 Demandes d'acompte et de caution payées par carte via Stripe Checkout.
@@ -21,8 +21,27 @@ CAUTION (au choix, par défaut dans les réglages et demande par demande)
 - Paiement remboursable : débité puis remboursé (frais Stripe non rendus).
 Dans la fiche : "Débiter tout ou partie" ou "Libérer la caution".
 
-ACOMPTE
+ACOMPTE ET SOLDE
 Saisir le total de la prestation : l'acompte est calculé avec le pourcentage (30 % par défaut).
+Une fois l'acompte payé, encadré "Dossier de la prestation" > "Créer la demande de solde" :
+le solde (total - acomptes payés) est prérempli. "Ajouter une caution au dossier" fonctionne de même.
+
+RELANCES, DATE LIMITE, EMPREINTES
+- Le client reçoit un rappel à J+3 et J+7 (réglable) tant que la demande n'est pas réglée.
+- Date limite de paiement (optionnelle) : ensuite, le lien ne permet plus de payer.
+- Vous êtes prévenu par e-mail 2 jours avant l'expiration d'une empreinte bancaire.
+- Ces tâches tournent toutes les heures (WP-Cron, déclenché par les visites du site).
+
+REMBOURSEMENT
+Bouton "Rembourser" : montant total proposé, modifiable pour un remboursement partiel.
+
+LANGUE
+Chaque demande a une langue (français ou anglais) : page de paiement, e-mails, reçu et page Stripe.
+Les textes anglais se modifient dans Réglages > Textes et e-mails.
+
+EXPORT ET REÇUS
+- Liste des paiements > "Export comptable" : fichier CSV sur une période.
+- Le reçu PDF est joint à l'e-mail de confirmation et téléchargeable depuis la fiche.
 
 TESTER UN PAIEMENT (mode test Stripe)
 1. Paiements > Nouvelle demande : nom, e-mail, type, montant, prestation. Enregistrer.
@@ -33,7 +52,7 @@ TESTER UN PAIEMENT (mode test Stripe)
 
 PASSER EN PRODUCTION
 1. Ajouter la clé secrète LIVE (sk_live_...) dans les réglages.
-2. Créer le webhook (réglages, section 3) et coller son secret whsec_...
+2. Créer le webhook (réglages, onglet Stripe) avec les événements indiqués, et coller son secret whsec_...
 3. Choisir "Mode live" et enregistrer. Faire un premier vrai paiement de faible montant, puis le rembourser.
 
 CONSEILS
