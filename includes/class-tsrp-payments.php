@@ -27,6 +27,7 @@ class TSRP_Payments {
 		add_action( 'admin_post_tsrp_cancel', [ __CLASS__, 'action_cancel' ] );
 		add_action( 'admin_post_tsrp_release', [ __CLASS__, 'action_release' ] );
 		add_action( 'admin_post_tsrp_debit', [ __CLASS__, 'action_debit' ] );
+		add_action( 'admin_post_tsrp_resolve', [ __CLASS__, 'action_resolve' ] );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -138,12 +139,31 @@ class TSRP_Payments {
 	}
 
 	/**
-	 * Convertit « 1 250,50 » en centimes (125050).
+	 * Convertit « 1 250,50 », « 1.250,50 », « 1,250.50 » ou « 1.250 » en centimes.
+	 *
+	 * Avec deux séparateurs, le dernier est la décimale ; un séparateur répété,
+	 * ou un point suivi d’exactement 3 chiffres, sépare les milliers.
 	 */
 	public static function parse_amount( $raw ) {
 		$raw = preg_replace( '/[^0-9,\.]/', '', (string) $raw );
-		$raw = str_replace( ',', '.', $raw );
-		if ( '' === $raw || ! is_numeric( $raw ) ) {
+		if ( '' === $raw ) {
+			return 0;
+		}
+		$last_comma = strrpos( $raw, ',' );
+		$last_dot   = strrpos( $raw, '.' );
+		if ( false !== $last_comma && false !== $last_dot ) {
+			$dec = max( $last_comma, $last_dot );
+			$raw = preg_replace( '/[,\.]/', '', substr( $raw, 0, $dec ) ) . '.' . substr( $raw, $dec + 1 );
+		} elseif ( false !== $last_comma || false !== $last_dot ) {
+			$sep   = ( false !== $last_comma ) ? ',' : '.';
+			$parts = explode( $sep, $raw );
+			if ( count( $parts ) > 2 || ( '.' === $sep && 3 === strlen( $parts[1] ) ) ) {
+				$raw = implode( '', $parts );
+			} else {
+				$raw = $parts[0] . '.' . $parts[1];
+			}
+		}
+		if ( ! is_numeric( $raw ) ) {
 			return 0;
 		}
 		return (int) round( (float) $raw * 100 );
@@ -199,6 +219,67 @@ class TSRP_Payments {
 		update_post_meta( $id, '_tsrp_log', array_slice( $log, -60 ) );
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Pages de paiement (sessions Checkout)                               */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Sessions de paiement encore susceptibles d’être réglées par le client.
+	 */
+	public static function sessions( $id ) {
+		$list = get_post_meta( $id, '_tsrp_sessions', true );
+		$list = is_array( $list ) ? array_values( $list ) : [];
+		$last = (string) get_post_meta( $id, '_tsrp_session_id', true );
+		if ( '' !== $last && ! in_array( $last, $list, true ) ) {
+			$list[] = $last;
+		}
+		return $list;
+	}
+
+	public static function add_session( $id, $sid ) {
+		$list   = self::sessions( $id );
+		$list[] = (string) $sid;
+		update_post_meta( $id, '_tsrp_sessions', array_slice( array_values( array_unique( $list ) ), -20 ) );
+		update_post_meta( $id, '_tsrp_session_id', (string) $sid );
+	}
+
+	/**
+	 * Ferme les pages de paiement encore ouvertes (montant modifié, changement de mode…).
+	 * Une session déjà réglée est enregistrée au passage.
+	 *
+	 * @param int         $id        Demande.
+	 * @param string|null $keep_mode Garde les sessions de ce mode (null : ferme tout).
+	 * @return bool Vrai si toutes les sessions visées sont fermées.
+	 */
+	public static function expire_sessions( $id, $keep_mode = null ) {
+		$kept = [];
+		$ok   = true;
+		foreach ( self::sessions( $id ) as $sid ) {
+			if ( null !== $keep_mode && TSRP_Stripe::session_mode( $sid ) === $keep_mode ) {
+				$kept[] = $sid;
+				continue;
+			}
+			$res = TSRP_Stripe::expire_session( $sid );
+			if ( ! is_wp_error( $res ) ) {
+				continue;
+			}
+			// Plus ouverte (payée ou expirée) ou Stripe injoignable : on relit la session.
+			$session = self::sync( $id, $sid );
+			if ( is_wp_error( $session ) || ( isset( $session['status'] ) && 'open' === $session['status'] ) ) {
+				$ok     = false;
+				$kept[] = $sid;
+				self::log( $id, 'Impossible de fermer une page de paiement Stripe : ' . ( is_wp_error( $session ) ? $session->get_error_message() : $res->get_error_message() ) );
+			}
+		}
+		update_post_meta( $id, '_tsrp_sessions', $kept );
+		if ( $kept ) {
+			update_post_meta( $id, '_tsrp_session_id', end( $kept ) );
+		} else {
+			delete_post_meta( $id, '_tsrp_session_id' );
+		}
+		return $ok;
+	}
+
 	/**
 	 * Change le statut de façon atomique (évite le double traitement
 	 * quand le webhook et le retour du client arrivent en même temps).
@@ -246,8 +327,8 @@ class TSRP_Payments {
 		return true;
 	}
 
-	public static function mark_paid( $id, $intent = '' ) {
-		$meta = [ '_tsrp_paid_at' => current_time( 'mysql' ) ];
+	public static function mark_paid( $id, $intent = '', array $extra = [] ) {
+		$meta = $extra + [ '_tsrp_paid_at' => current_time( 'mysql' ) ];
 		if ( $intent ) {
 			$meta['_tsrp_payment_intent'] = $intent;
 		}
@@ -273,10 +354,10 @@ class TSRP_Payments {
 	 * @return array|WP_Error Session Stripe.
 	 */
 	public static function sync( $id, $sid = '' ) {
-		if ( 'simulation' === self::mode_of( $id ) ) {
+		$sid = $sid ? $sid : (string) get_post_meta( $id, '_tsrp_session_id', true );
+		if ( 0 === strpos( $sid, 'cs_sim_' ) ) {
 			return new WP_Error( 'tsrp_sim', 'Mode simulation : rien à actualiser auprès de Stripe.' );
 		}
-		$sid = $sid ? $sid : get_post_meta( $id, '_tsrp_session_id', true );
 		if ( ! $sid || ! preg_match( '/^cs_(test|live)_[A-Za-z0-9]+$/', $sid ) ) {
 			return new WP_Error( 'tsrp_no_session', 'Aucune session de paiement Stripe n’est associée à cette demande.' );
 		}
@@ -292,6 +373,8 @@ class TSRP_Payments {
 		}
 
 		$now = current_time( 'mysql' );
+		// Le paiement a eu lieu dans le mode de la session, qui devient celui de la demande.
+		$smode = TSRP_Stripe::session_mode( $sid );
 
 		// Carte enregistrée (mode « setup ») : aucun montant.
 		if ( isset( $session['mode'] ) && 'setup' === $session['mode'] ) {
@@ -308,7 +391,9 @@ class TSRP_Payments {
 						[
 							'_tsrp_payment_method' => $pm,
 							'_tsrp_customer'       => $customer,
+							'_tsrp_customer_mode'  => $smode,
 							'_tsrp_secured_at'     => $now,
+							'_tsrp_mode'           => $smode,
 						]
 					);
 				}
@@ -328,7 +413,7 @@ class TSRP_Payments {
 		$pi_status = is_array( $pi ) && isset( $pi['status'] ) ? $pi['status'] : '';
 
 		if ( isset( $session['payment_status'] ) && 'paid' === $session['payment_status'] ) {
-			self::mark_paid( $id, $intent );
+			self::mark_paid( $id, $intent, [ '_tsrp_mode' => $smode ] );
 		} elseif ( 'requires_capture' === $pi_status ) {
 			self::complete(
 				$id,
@@ -336,6 +421,7 @@ class TSRP_Payments {
 				[
 					'_tsrp_payment_intent' => $intent,
 					'_tsrp_secured_at'     => $now,
+					'_tsrp_mode'           => $smode,
 				]
 			);
 		}
@@ -592,6 +678,13 @@ class TSRP_Payments {
 			$late = $exp && strtotime( $exp ) - time() < 2 * DAY_IN_SECONDS;
 			echo '<p class="tsrp-expiry' . ( $late ? ' tsrp-expiry-late' : '' ) . '">À débiter ou libérer avant le <strong>' . esc_html( mysql2date( 'j F Y à H\hi', $exp ) ) . '</strong> : passé ce délai, la banque libère l’empreinte.</p>';
 		}
+		if ( 'processing' === $d['status'] ) {
+			$op = self::current_op( $id );
+			if ( $op ) {
+				$what = ( 'debit' === $op['type'] ) ? 'Débit de ' . self::format_amount( $op['cents'], $d['currency'] ) : 'Libération de la caution';
+				echo '<p class="tsrp-expiry tsrp-expiry-late">' . esc_html( $what ) . ' lancé le ' . esc_html( wp_date( 'j F Y à H\\hi', (int) $op['at'] ) ) . ', sans confirmation de Stripe pour l’instant.</p>';
+			}
+		}
 		if ( $d['debited'] ) {
 			echo '<p class="description">Montant débité : ' . esc_html( self::format_amount( $d['debited'], $d['currency'] ) ) . '.</p>';
 		}
@@ -609,6 +702,9 @@ class TSRP_Payments {
 		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) ) {
 			echo '<a class="button button-primary" data-prompt-amount="Montant à débiter (casse, manquants…), au maximum ' . esc_attr( self::format_amount( $d['amount'], $d['currency'] ) ) . ' :" data-max="' . esc_attr( number_format( $d['amount'] / 100, 2, ',', '' ) ) . '" href="' . esc_url( self::action_url( 'tsrp_debit', $id ) ) . '">Débiter tout ou partie</a>';
 			echo '<a class="button" data-confirm="Libérer la caution ? ' . ( 'authorized' === $d['status'] ? 'Le montant bloqué sera rendu disponible sur la carte du client.' : 'La carte du client sera retirée : plus aucun débit possible.' ) . '" href="' . esc_url( self::action_url( 'tsrp_release', $id ) ) . '">Libérer la caution</a>';
+		}
+		if ( 'processing' === $d['status'] ) {
+			echo '<a class="button button-primary" href="' . esc_url( self::action_url( 'tsrp_resolve', $id ) ) . '">Vérifier auprès de Stripe</a>';
 		}
 		if ( 'debited' === $d['status'] ) {
 			echo '<a class="button tsrp-danger" data-confirm="Rembourser au client les ' . esc_attr( self::format_amount( $d['debited'], $d['currency'] ) ) . ' débités ?" href="' . esc_url( self::action_url( 'tsrp_refund', $id ) ) . '">Rembourser le montant débité</a>';
@@ -712,6 +808,22 @@ class TSRP_Payments {
 			}
 			if ( $amount < 50 ) {
 				$errors[] = 'le montant doit être d’au moins 0,50';
+			}
+
+			// Une page de paiement déjà ouverte garde l’ancien montant : on la ferme avant de changer.
+			$old     = self::data( $post_id );
+			$changed = $amount !== $old['amount'] || $type !== $old['type'] || ( 'caution' === $type && $cmode !== $old['caution_mode'] );
+			if ( $changed && self::sessions( $post_id ) ) {
+				$closed = self::expire_sessions( $post_id );
+				if ( 'pending' !== self::status( $post_id ) ) {
+					TSRP_Settings::flash( 'warning', 'Le client a réglé la demande pendant la modification : elle n’a pas été changée.' );
+					return;
+				}
+				if ( ! $closed ) {
+					TSRP_Settings::flash( 'error', 'Modification non enregistrée : une page de paiement Stripe déjà ouverte par le client n’a pas pu être fermée. Réessayez dans un instant.' );
+					return;
+				}
+				self::log( $post_id, 'Demande modifiée : les pages de paiement déjà ouvertes ont été fermées.' );
 			}
 
 			update_post_meta( $post_id, '_tsrp_client_name', $name );
@@ -920,6 +1032,191 @@ class TSRP_Payments {
 		self::back( $id );
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Opérations sur une caution (débit, libération)                      */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Note l’opération avant d’appeler Stripe : si la requête s’interrompt, on sait quoi vérifier.
+	 */
+	private static function start_op( $id, $type, $from, $cents = 0 ) {
+		$n = (int) get_post_meta( $id, '_tsrp_op_count', true ) + 1;
+		update_post_meta( $id, '_tsrp_op_count', $n );
+		$op = [
+			'type'   => $type,
+			'from'   => $from,
+			'cents'  => (int) $cents,
+			'at'     => time(),
+			'key'    => 'tsrp-' . $type . '-' . (int) $id . '-' . $n,
+			'intent' => '',
+		];
+		update_post_meta( $id, '_tsrp_op', $op );
+		return $op;
+	}
+
+	public static function current_op( $id ) {
+		$op = get_post_meta( $id, '_tsrp_op', true );
+		return is_array( $op ) ? $op : [];
+	}
+
+	/** L’opération n’a pas eu lieu : la caution revient à son état précédent. */
+	private static function op_failed( $id, array $op, $message ) {
+		self::transition( $id, 'processing', $op['from'] );
+		delete_post_meta( $id, '_tsrp_op' );
+		self::log( $id, $message );
+	}
+
+	private static function finish_debit( $id, $intent, $cents ) {
+		if ( ! self::transition( $id, 'processing', 'debited' ) ) {
+			return false;
+		}
+		$op = self::current_op( $id );
+		$d  = self::data( $id );
+		if ( $intent ) {
+			update_post_meta( $id, '_tsrp_payment_intent', sanitize_text_field( $intent ) );
+		}
+		update_post_meta( $id, '_tsrp_debited', (int) $cents );
+		update_post_meta( $id, '_tsrp_paid_at', current_time( 'mysql' ) );
+		delete_post_meta( $id, '_tsrp_op' );
+		$rest = ( isset( $op['from'] ) && 'authorized' === $op['from'] && $cents < $d['amount'] ) ? ' Le reste de l’empreinte est libéré.' : '';
+		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . '.' . $rest );
+		do_action( 'tsrp_payment_debited', $id, (int) $cents );
+		TSRP_Mailer::send_status_client( $id );
+		return true;
+	}
+
+	private static function finish_release( $id, $message = 'Caution libérée.' ) {
+		if ( ! self::transition( $id, 'processing', 'released' ) ) {
+			return false;
+		}
+		update_post_meta( $id, '_tsrp_released_at', current_time( 'mysql' ) );
+		delete_post_meta( $id, '_tsrp_op' );
+		self::log( $id, $message );
+		do_action( 'tsrp_payment_released', $id );
+		TSRP_Mailer::send_status_client( $id );
+		return true;
+	}
+
+	/**
+	 * PaymentIntent concerné par l’opération (null : aucun paiement n’a été créé).
+	 *
+	 * @return array|null|WP_Error
+	 */
+	private static function op_intent( $id, array $op, $mode ) {
+		$intent = ( 'authorized' === $op['from'] ) ? (string) get_post_meta( $id, '_tsrp_payment_intent', true ) : (string) $op['intent'];
+		if ( '' !== $intent ) {
+			return TSRP_Stripe::request( 'GET', 'payment_intents/' . rawurlencode( $intent ), [], $mode );
+		}
+		// Débit sur carte enregistrée resté sans réponse : on cherche le paiement créé avec la clé de l’opération.
+		$list = TSRP_Stripe::request(
+			'GET',
+			'payment_intents',
+			[
+				'customer' => (string) get_post_meta( $id, '_tsrp_customer', true ),
+				'limit'    => 20,
+			],
+			$mode
+		);
+		if ( is_wp_error( $list ) ) {
+			return $list;
+		}
+		foreach ( isset( $list['data'] ) && is_array( $list['data'] ) ? $list['data'] : [] as $pi ) {
+			if ( isset( $pi['metadata']['tsrp_op'] ) && $op['key'] === $pi['metadata']['tsrp_op'] ) {
+				return $pi;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Termine une opération restée « en cours » d’après l’état réel chez Stripe.
+	 *
+	 * @return array|WP_Error [ state => done|reverted|waiting|none, message ].
+	 */
+	public static function resolve_op( $id ) {
+		if ( 'processing' !== self::status( $id ) ) {
+			return [ 'state' => 'none', 'message' => 'Aucune opération en cours.' ];
+		}
+		$op = self::current_op( $id );
+		if ( ! $op ) {
+			return new WP_Error( 'tsrp_no_op', 'Opération inconnue : vérifiez la caution dans Stripe.' );
+		}
+		$mode = self::mode_of( $id );
+
+		if ( 'simulation' === $mode ) {
+			self::op_failed( $id, $op, 'Opération interrompue (simulation) : statut rétabli.' );
+			return [ 'state' => 'reverted', 'message' => 'Opération interrompue : la caution est revenue à son état précédent.' ];
+		}
+
+		// Libération d’une carte enregistrée : la carte est-elle encore rattachée au client ?
+		if ( 'release' === $op['type'] && 'card_saved' === $op['from'] ) {
+			$pm  = (string) get_post_meta( $id, '_tsrp_payment_method', true );
+			$res = TSRP_Stripe::request( 'GET', 'payment_methods/' . rawurlencode( $pm ), [], $mode );
+			if ( is_wp_error( $res ) ) {
+				return $res;
+			}
+			if ( empty( $res['customer'] ) ) {
+				self::finish_release( $id );
+				return [ 'state' => 'done', 'message' => 'Caution libérée.' ];
+			}
+			self::op_failed( $id, $op, 'La carte est toujours enregistrée : la libération n’a pas eu lieu.' );
+			return [ 'state' => 'reverted', 'message' => 'La libération n’a pas eu lieu : la carte est toujours enregistrée.' ];
+		}
+
+		$pi = self::op_intent( $id, $op, $mode );
+		if ( is_wp_error( $pi ) ) {
+			return $pi;
+		}
+		$status = ( is_array( $pi ) && isset( $pi['status'] ) ) ? (string) $pi['status'] : '';
+
+		if ( null === $pi && time() - (int) $op['at'] < 120 ) {
+			return [ 'state' => 'waiting', 'message' => 'Stripe n’a pas encore enregistré ce débit. Vérifiez de nouveau dans une ou deux minutes.' ];
+		}
+
+		if ( 'release' === $op['type'] ) {
+			if ( 'canceled' === $status ) {
+				self::finish_release( $id );
+				return [ 'state' => 'done', 'message' => 'Caution libérée.' ];
+			}
+			if ( 'requires_capture' === $status ) {
+				self::op_failed( $id, $op, 'L’empreinte est toujours active : la libération n’a pas eu lieu.' );
+				return [ 'state' => 'reverted', 'message' => 'La libération n’a pas eu lieu : l’empreinte est toujours active.' ];
+			}
+			return new WP_Error( 'tsrp_unexpected', 'État Stripe inattendu (' . $status . ') : vérifiez la caution dans Stripe.' );
+		}
+
+		// Débit.
+		if ( 'succeeded' === $status ) {
+			$cents = isset( $pi['amount_received'] ) ? (int) $pi['amount_received'] : (int) $op['cents'];
+			self::finish_debit( $id, $pi['id'], $cents );
+			return [ 'state' => 'done', 'message' => 'Caution débitée : ' . self::format_amount( $cents, self::data( $id )['currency'] ) . '.' ];
+		}
+		if ( 'processing' === $status ) {
+			return [ 'state' => 'waiting', 'message' => 'La banque confirme encore le débit. Vérifiez de nouveau un peu plus tard.' ];
+		}
+		if ( 'authorized' === $op['from'] && 'canceled' === $status ) {
+			self::finish_release( $id, 'L’empreinte a expiré chez la banque : rien n’a pu être débité.' );
+			return [ 'state' => 'reverted', 'message' => 'L’empreinte a expiré chez la banque : rien n’a pu être débité.' ];
+		}
+		self::op_failed( $id, $op, 'Le débit n’a pas abouti' . ( '' !== $status ? ' (statut Stripe : ' . $status . ')' : '' ) . '.' );
+		return [ 'state' => 'reverted', 'message' => 'Le débit n’a pas abouti : la caution est revenue à son état précédent.' ];
+	}
+
+	private static function flash_resolved( $res ) {
+		if ( is_wp_error( $res ) ) {
+			TSRP_Settings::flash( 'warning', 'Résultat inconnu : Stripe n’a pas pu être interrogé (' . esc_html( $res->get_error_message() ) . '). Cliquez sur « Vérifier auprès de Stripe » dans un instant.' );
+			return;
+		}
+		$types = [ 'done' => 'success', 'reverted' => 'error', 'waiting' => 'info', 'none' => 'info' ];
+		TSRP_Settings::flash( $types[ $res['state'] ], esc_html( $res['message'] ) );
+	}
+
+	public static function action_resolve() {
+		$id = self::guard();
+		self::flash_resolved( self::resolve_op( $id ) );
+		self::back( $id );
+	}
+
 	public static function action_release() {
 		$id   = self::guard();
 		$from = self::status( $id );
@@ -927,27 +1224,18 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Seule une caution en cours (empreinte ou carte enregistrée) peut être libérée.' );
 			self::back( $id );
 		}
+		self::start_op( $id, 'release', $from );
+
 		$res = TSRP_Stripe::release( $id, $from );
-		if ( is_wp_error( $res ) && 'authorized' === $from ) {
-			// L’empreinte a peut-être déjà expiré chez la banque : elle est alors libérée de fait.
-			$intent = get_post_meta( $id, '_tsrp_payment_intent', true );
-			$pi     = TSRP_Stripe::request( 'GET', 'payment_intents/' . rawurlencode( $intent ), [], self::mode_of( $id ) );
-			if ( ! is_wp_error( $pi ) && isset( $pi['status'] ) && 'canceled' === $pi['status'] ) {
-				$res = $pi;
-			}
-		}
-		if ( is_wp_error( $res ) ) {
-			self::transition( $id, 'processing', $from );
-			self::log( $id, 'Échec de la libération : ' . $res->get_error_message() );
-			TSRP_Settings::flash( 'error', 'Libération refusée par Stripe : ' . esc_html( $res->get_error_message() ) );
+		if ( ! is_wp_error( $res ) ) {
+			self::finish_release( $id );
+			TSRP_Settings::flash( 'success', 'Caution libérée.' );
 			self::back( $id );
 		}
-		self::transition( $id, 'processing', 'released' );
-		update_post_meta( $id, '_tsrp_released_at', current_time( 'mysql' ) );
-		self::log( $id, 'Caution libérée.' );
-		do_action( 'tsrp_payment_released', $id );
-		TSRP_Mailer::send_status_client( $id );
-		TSRP_Settings::flash( 'success', 'Caution libérée.' );
+
+		// Échec ou réponse perdue : l’empreinte a peut-être déjà expiré, ou la libération a eu lieu.
+		self::log( $id, 'Libération : ' . $res->get_error_message() );
+		self::flash_resolved( self::resolve_op( $id ) );
 		self::back( $id );
 	}
 
@@ -969,26 +1257,42 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Une opération est déjà en cours sur cette caution.' );
 			self::back( $id );
 		}
+		$op  = self::start_op( $id, 'debit', $from, $cents );
+		$res = TSRP_Stripe::debit( $id, $from, $cents, $op['key'] );
 
-		$res = TSRP_Stripe::debit( $id, $from, $cents );
 		if ( is_wp_error( $res ) ) {
-			self::transition( $id, 'processing', $from );
-			self::log( $id, 'Échec du débit de ' . self::format_amount( $cents, $d['currency'] ) . ' : ' . $res->get_error_message() );
-			TSRP_Settings::flash( 'error', 'Débit refusé : ' . esc_html( $res->get_error_message() ) );
+			$http = (array) $res->get_error_data();
+			$http = isset( $http['status'] ) ? (int) $http['status'] : 0;
+			if ( 'tsrp_stripe' === $res->get_error_code() && $http >= 400 && $http < 500 && 409 !== $http ) {
+				// Stripe a répondu par un refus : rien n’a été débité.
+				self::op_failed( $id, $op, 'Échec du débit de ' . self::format_amount( $cents, $d['currency'] ) . ' : ' . $res->get_error_message() );
+				TSRP_Settings::flash( 'error', 'Débit refusé : ' . esc_html( $res->get_error_message() ) );
+				self::back( $id );
+			}
+			// Pas de réponse : le débit a peut-être eu lieu. La caution reste verrouillée le temps de vérifier.
+			self::log( $id, 'Débit de ' . self::format_amount( $cents, $d['currency'] ) . ' sans réponse de Stripe : ' . $res->get_error_message() );
+			self::flash_resolved( self::resolve_op( $id ) );
 			self::back( $id );
 		}
 
-		if ( ! empty( $res['id'] ) ) {
-			update_post_meta( $id, '_tsrp_payment_intent', sanitize_text_field( $res['id'] ) );
+		$status = isset( $res['status'] ) ? (string) $res['status'] : '';
+		if ( ! empty( $res['id'] ) && 'card_saved' === $from ) {
+			$op['intent'] = sanitize_text_field( $res['id'] );
+			update_post_meta( $id, '_tsrp_op', $op );
 		}
-		update_post_meta( $id, '_tsrp_debited', $cents );
-		update_post_meta( $id, '_tsrp_paid_at', current_time( 'mysql' ) );
-		self::transition( $id, 'processing', 'debited' );
-		$rest = ( 'authorized' === $from && $cents < $d['amount'] ) ? ' Le reste de l’empreinte est libéré.' : '';
-		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . '.' . $rest );
-		do_action( 'tsrp_payment_debited', $id, $cents );
-		TSRP_Mailer::send_status_client( $id );
-		TSRP_Settings::flash( 'success', 'Caution débitée : ' . esc_html( self::format_amount( $cents, $d['currency'] ) ) . '.' . esc_html( $rest ) );
+
+		if ( 'succeeded' === $status ) {
+			self::finish_debit( $id, isset( $res['id'] ) ? $res['id'] : '', $cents );
+			$rest = ( 'authorized' === $from && $cents < $d['amount'] ) ? ' Le reste de l’empreinte est libéré.' : '';
+			TSRP_Settings::flash( 'success', 'Caution débitée : ' . esc_html( self::format_amount( $cents, $d['currency'] ) ) . '.' . esc_html( $rest ) );
+		} elseif ( 'processing' === $status ) {
+			// La banque n’a pas encore confirmé : surtout pas de nouveau débit en attendant.
+			self::log( $id, 'Débit de ' . self::format_amount( $cents, $d['currency'] ) . ' en cours de confirmation par la banque.' );
+			TSRP_Settings::flash( 'info', 'Débit en cours de confirmation par la banque. La caution reste verrouillée ; « Vérifier auprès de Stripe » mettra le statut à jour.' );
+		} else {
+			self::op_failed( $id, $op, 'Le débit n’a pas abouti (statut Stripe : ' . $status . ').' );
+			TSRP_Settings::flash( 'error', 'Le débit n’a pas abouti (statut Stripe : ' . esc_html( $status ) . '). La banque demande peut-être une authentification du client : contactez-le.' );
+		}
 		self::back( $id );
 	}
 }

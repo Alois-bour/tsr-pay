@@ -79,8 +79,19 @@ jQuery(function ($) {
 				$amount.val($amount.data('caution-default'));
 			}
 		};
+		// Même lecture que TSRP_Payments::parse_amount() côté serveur.
 		var num = function (v) {
-			return parseFloat(String(v || '').replace(/[^0-9,.]/g, '').replace(',', '.')) || 0;
+			var s = String(v || '').replace(/[^0-9,.]/g, '');
+			var lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
+			if (lc > -1 && ld > -1) {
+				var dec = Math.max(lc, ld);
+				s = s.slice(0, dec).replace(/[,.]/g, '') + '.' + s.slice(dec + 1);
+			} else if (lc > -1 || ld > -1) {
+				var sep = lc > -1 ? ',' : '.';
+				var parts = s.split(sep);
+				s = (parts.length > 2 || (sep === '.' && parts[1].length === 3)) ? parts.join('') : parts[0] + '.' + parts[1];
+			}
+			return parseFloat(s) || 0;
 		};
 		var compute = function () {
 			var total = num($('#tsrp_total').val());

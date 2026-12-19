@@ -94,13 +94,58 @@ class TSRP_Stripe {
 	}
 
 	/**
+	 * Mode d’une session d’après son identifiant (cs_live_…, cs_test_…, cs_sim_…).
+	 */
+	public static function session_mode( $session_id ) {
+		if ( 0 === strpos( $session_id, 'cs_live_' ) ) {
+			return 'live';
+		}
+		if ( 0 === strpos( $session_id, 'cs_test_' ) ) {
+			return 'test';
+		}
+		return 'simulation';
+	}
+
+	/**
+	 * Ferme une page de paiement Stripe encore ouverte.
+	 *
+	 * @return array|WP_Error Erreur si la session n’est plus ouverte (payée, expirée) ou injoignable.
+	 */
+	public static function expire_session( $session_id ) {
+		$mode = self::session_mode( $session_id );
+		if ( 'simulation' === $mode ) {
+			return [ 'id' => $session_id, 'status' => 'expired' ];
+		}
+		return self::request( 'POST', 'checkout/sessions/' . rawurlencode( $session_id ) . '/expire', [], $mode );
+	}
+
+	/**
 	 * Crée une session de paiement (Stripe Checkout, ou page de simulation du site).
 	 *
 	 * @return array|WP_Error Avec au moins « id » et « url ».
 	 */
 	public static function create_checkout_session( $payment_id ) {
+		$mode = TSRP_Settings::mode();
+
+		// Pages ouvertes dans un autre mode (le site est passé de test à live, par ex.) : on les ferme
+		// avant de changer le mode de la demande, sinon leur paiement ne serait plus reconnu.
+		$other = false;
+		foreach ( TSRP_Payments::sessions( $payment_id ) as $sid ) {
+			if ( self::session_mode( $sid ) !== $mode ) {
+				$other = true;
+			}
+		}
+		if ( $other ) {
+			$closed = TSRP_Payments::expire_sessions( $payment_id, $mode );
+			if ( 'pending' !== TSRP_Payments::status( $payment_id ) ) {
+				return new WP_Error( 'tsrp_not_pending', 'Cette demande a déjà été réglée.' );
+			}
+			if ( ! $closed ) {
+				return new WP_Error( 'tsrp_open_session', 'Une page de paiement ouverte dans un autre mode n’a pas pu être fermée. Merci de réessayer dans un instant.' );
+			}
+		}
+
 		$d     = TSRP_Payments::data( $payment_id );
-		$mode  = TSRP_Settings::mode();
 		$page  = TSRP_Frontend::payment_url( $d['token'] );
 		$sep   = ( false === strpos( $page, '?' ) ) ? '?' : '&';
 		$cmode = ( 'caution' === $d['type'] ) ? $d['caution_mode'] : 'payment';
@@ -112,7 +157,7 @@ class TSRP_Stripe {
 				'id'  => self::sim_id( 'cs' ),
 				'url' => $page . $sep . 'tsrp_sim=1',
 			];
-			update_post_meta( $payment_id, '_tsrp_session_id', $session['id'] );
+			TSRP_Payments::add_session( $payment_id, $session['id'] );
 			TSRP_Payments::log( $payment_id, 'Page de paiement de simulation ouverte.' );
 			return $session;
 		}
@@ -136,21 +181,26 @@ class TSRP_Stripe {
 
 		if ( 'carte' === $cmode ) {
 			// Carte enregistrée : rien n’est débité maintenant.
-			$customer = self::request(
-				'POST',
-				'customers',
-				[
-					'email'    => $d['client_email'],
-					'name'     => $d['client_name'],
-					'metadata' => $metadata,
-				],
-				$mode,
-				'tsrp-customer-' . $payment_id . '-' . md5( $d['client_email'] )
-			);
+			$cparams  = [
+				'email'    => $d['client_email'],
+				'name'     => $d['client_name'],
+				'metadata' => $metadata,
+			];
+			$customer = new WP_Error( 'tsrp_no_customer', '' );
+			$existing = (string) get_post_meta( $payment_id, '_tsrp_customer', true );
+			if ( '' !== $existing && get_post_meta( $payment_id, '_tsrp_customer_mode', true ) === $mode ) {
+				// Client déjà créé pour cette demande : on met simplement ses coordonnées à jour.
+				$customer = self::request( 'POST', 'customers/' . rawurlencode( $existing ), $cparams, $mode );
+			}
+			if ( is_wp_error( $customer ) ) {
+				// La clé dépend de toutes les données envoyées : une correction du nom ne la réutilise pas.
+				$customer = self::request( 'POST', 'customers', $cparams, $mode, 'tsrp-customer-' . $payment_id . '-' . md5( $mode . wp_json_encode( $cparams ) ) );
+			}
 			if ( is_wp_error( $customer ) ) {
 				return $customer;
 			}
 			update_post_meta( $payment_id, '_tsrp_customer', sanitize_text_field( $customer['id'] ) );
+			update_post_meta( $payment_id, '_tsrp_customer_mode', $mode );
 			$params += [
 				'mode'                 => 'setup',
 				'customer'             => $customer['id'],
@@ -200,7 +250,7 @@ class TSRP_Stripe {
 		$session = self::request( 'POST', 'checkout/sessions', $params, $mode );
 
 		if ( ! is_wp_error( $session ) && ! empty( $session['id'] ) ) {
-			update_post_meta( $payment_id, '_tsrp_session_id', sanitize_text_field( $session['id'] ) );
+			TSRP_Payments::add_session( $payment_id, sanitize_text_field( $session['id'] ) );
 			update_post_meta( $payment_id, '_tsrp_caution_used', $cmode );
 			TSRP_Payments::log( $payment_id, 'Session de paiement Stripe créée (mode ' . $mode . ').' );
 		}
@@ -214,7 +264,7 @@ class TSRP_Stripe {
 	 * @return array|WP_Error
 	 */
 	public static function retrieve_session( $session_id ) {
-		$mode = ( 0 === strpos( $session_id, 'cs_live_' ) ) ? 'live' : 'test';
+		$mode = ( 'live' === self::session_mode( $session_id ) ) ? 'live' : 'test';
 		return self::request( 'GET', 'checkout/sessions/' . rawurlencode( $session_id ), [ 'expand' => [ 'payment_intent', 'setup_intent' ] ], $mode );
 	}
 
@@ -270,11 +320,15 @@ class TSRP_Stripe {
 	/**
 	 * Débite tout ou partie d’une caution.
 	 *
+	 * Le PaymentIntent est renvoyé tel quel, quel que soit son statut : c’est à l’appelant
+	 * de traiter « succeeded », « processing » ou un échec.
+	 *
 	 * @param string $from  authorized|card_saved.
 	 * @param int    $cents Montant à débiter.
+	 * @param string $key   Clé propre à cette tentative (idempotence et repérage dans Stripe).
 	 * @return array|WP_Error PaymentIntent.
 	 */
-	public static function debit( $payment_id, $from, $cents ) {
+	public static function debit( $payment_id, $from, $cents, $key ) {
 		$d    = TSRP_Payments::data( $payment_id );
 		$mode = $d['mode'];
 		if ( 'simulation' === $mode ) {
@@ -288,7 +342,7 @@ class TSRP_Stripe {
 				'payment_intents/' . rawurlencode( $d['intent'] ) . '/capture',
 				[ 'amount_to_capture' => (int) $cents ],
 				$mode,
-				'tsrp-capture-' . $payment_id . '-' . $cents
+				$key
 			);
 		} else {
 			$res = self::request(
@@ -302,16 +356,17 @@ class TSRP_Stripe {
 					'off_session'    => true,
 					'confirm'        => true,
 					'description'    => 'Caution (casse / manquants) – ' . $d['ref'] . ' – ' . $d['client_name'],
-					'metadata'       => [ 'tsrp_payment_id' => (string) $payment_id, 'tsrp_ref' => $d['ref'] ],
+					'metadata'       => [
+						'tsrp_payment_id' => (string) $payment_id,
+						'tsrp_ref'        => $d['ref'],
+						'tsrp_op'         => $key,
+					],
 				],
 				$mode,
-				'tsrp-debit-' . $payment_id . '-' . $cents
+				$key
 			);
 		}
 
-		if ( ! is_wp_error( $res ) && isset( $res['status'] ) && 'succeeded' !== $res['status'] ) {
-			return new WP_Error( 'tsrp_not_succeeded', 'Le débit n’a pas abouti (statut Stripe : ' . $res['status'] . '). La banque demande peut-être une authentification du client : contactez-le.' );
-		}
 		return $res;
 	}
 }

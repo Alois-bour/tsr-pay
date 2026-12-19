@@ -130,6 +130,11 @@ class TSRP_Webhook {
 
 			case 'charge.refunded':
 				return self::charge_refunded( $object );
+
+			case 'payment_intent.succeeded':
+			case 'payment_intent.payment_failed':
+			case 'payment_intent.canceled':
+				return self::intent_changed( $object );
 		}
 		return 'ignoré';
 	}
@@ -149,14 +154,31 @@ class TSRP_Webhook {
 		if ( ! $id ) {
 			return 'ignoré : demande introuvable';
 		}
-		$d = TSRP_Payments::data( $id );
-		if ( $live !== ( 'live' === $d['mode'] ) || 'simulation' === $d['mode'] ) {
-			TSRP_Payments::log( $id, 'Événement Stripe ignoré : mode différent de celui de la demande.' );
+		$sid = isset( $session['id'] ) ? (string) $session['id'] : '';
+		// Seules les pages de paiement encore ouvertes pour cette demande comptent
+		// (une page fermée après une modification du montant ne peut plus être réglée).
+		if ( '' === $sid || ! in_array( $sid, TSRP_Payments::sessions( $id ), true ) ) {
+			TSRP_Payments::log( $id, 'Événement Stripe ignoré : page de paiement inconnue ou fermée.' );
+			return 'ignoré : session inconnue';
+		}
+		if ( $live !== ( 'live' === TSRP_Stripe::session_mode( $sid ) ) ) {
 			return 'ignoré : mode différent';
 		}
 		// On relit la session auprès de Stripe : montant, empreinte ou carte enregistrée y sont vérifiés.
-		$res = TSRP_Payments::sync( $id, isset( $session['id'] ) ? (string) $session['id'] : '' );
+		$res = TSRP_Payments::sync( $id, $sid );
 		return is_wp_error( $res ) ? 'erreur : ' . $res->get_error_message() : 'ok';
+	}
+
+	/**
+	 * Débit ou libération de caution resté « en cours » : on le termine d’après Stripe.
+	 */
+	private static function intent_changed( array $intent ) {
+		$id = isset( $intent['metadata']['tsrp_payment_id'] ) ? absint( $intent['metadata']['tsrp_payment_id'] ) : 0;
+		if ( ! $id || TSRP_CPT !== get_post_type( $id ) || 'processing' !== TSRP_Payments::status( $id ) || ! TSRP_Payments::current_op( $id ) ) {
+			return 'ignoré';
+		}
+		$res = TSRP_Payments::resolve_op( $id );
+		return is_wp_error( $res ) ? 'erreur : ' . $res->get_error_message() : 'ok : ' . $res['state'];
 	}
 
 	private static function charge_refunded( array $charge ) {

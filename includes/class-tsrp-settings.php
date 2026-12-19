@@ -555,7 +555,7 @@ class TSRP_Settings {
 					</p>
 					<ol>
 						<li>Dans Stripe : <em>Développeurs → Webhooks → Ajouter un endpoint</em>.</li>
-						<li>Collez l’URL ci-dessus et sélectionnez les événements : <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code> et <code>charge.refunded</code>.</li>
+						<li>Collez l’URL ci-dessus et sélectionnez les événements : <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code>, <code>charge.refunded</code>, <code>payment_intent.succeeded</code>, <code>payment_intent.payment_failed</code> et <code>payment_intent.canceled</code>.</li>
 						<li>Copiez le « secret de signature » (<code>whsec_…</code>) ci-dessous. Faites-le séparément pour le mode test et pour le mode live (deux endpoints, deux secrets).</li>
 					</ol>
 					<table class="form-table" role="presentation">

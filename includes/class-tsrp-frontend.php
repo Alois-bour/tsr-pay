@@ -106,6 +106,11 @@ class TSRP_Frontend {
 		$is_post = isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'];
 		if ( $is_post && isset( $_POST['tsrp_pay'] ) && 'pending' === $d['status'] && self::is_payable( $d ) ) { // phpcs:ignore
 			$session = TSRP_Stripe::create_checkout_session( $id );
+			if ( is_wp_error( $session ) && 'tsrp_not_pending' === $session->get_error_code() ) {
+				// Réglée entre-temps sur une autre page : on affiche le nouveau statut.
+				wp_safe_redirect( self::payment_url( $d['token'] ) );
+				exit;
+			}
 			if ( is_wp_error( $session ) || empty( $session['url'] ) ) {
 				$detail = is_wp_error( $session ) ? $session->get_error_message() : 'Réponse Stripe sans adresse de paiement.';
 				TSRP_Payments::log( $id, 'Impossible d’ouvrir le paiement : ' . $detail );
