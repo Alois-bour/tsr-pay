@@ -106,9 +106,11 @@ jQuery(function ($) {
 	if ($type.length) {
 		var $amount = $('#tsrp_amount');
 		var toggle = function () {
-			var isCaution = $type.val() === 'caution';
+			var type = $type.val();
+			var isCaution = type === 'caution';
 			$('.tsrp-only-caution').toggle(isCaution);
-			$('.tsrp-only-acompte').toggle(!isCaution);
+			$('.tsrp-only-acompte').toggle(type === 'acompte');
+			$('.tsrp-only-total').toggle(!isCaution);
 			if (isCaution && !$amount.val() && $amount.data('caution-default')) {
 				$amount.val($amount.data('caution-default'));
 			}

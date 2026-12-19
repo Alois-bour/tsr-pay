@@ -203,7 +203,205 @@
 /* Fiche d’une demande                                                 */
 /* ------------------------------------------------------------------ */
 
-.tsrp-form th { width: 190px; }
+.tsrp-form {
+	max-width: 980px;
+}
+
+.tsrp-fieldset {
+	margin: 0;
+	padding: 18px 2px 20px;
+	border: 0;
+	border-bottom: 1px solid var(--tsrp-line-soft);
+}
+
+.tsrp-fieldset-last { border-bottom: 0; }
+
+.tsrp-fieldset legend {
+	float: left;
+	width: 100%;
+	margin: 0 0 12px;
+	padding: 0;
+	color: var(--tsrp-muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.tsrp-fieldset legend + * { clear: both; }
+
+.tsrp-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+	gap: 4px 24px;
+}
+
+.tsrp-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0 0 14px;
+}
+
+.tsrp-field > label {
+	color: var(--tsrp-ink);
+	font-weight: 600;
+}
+
+.tsrp-form input[type="text"],
+.tsrp-form input[type="email"],
+.tsrp-form input[type="date"],
+.tsrp-form select,
+.tsrp-form textarea {
+	width: 100%;
+	max-width: 100%;
+	min-height: 40px;
+	padding: 6px 12px;
+	border: 1px solid #8c8f94;
+	border-radius: 6px;
+	font-size: 15px;
+	line-height: 1.4;
+}
+
+.tsrp-form textarea {
+	min-height: 96px;
+	resize: vertical;
+}
+
+.tsrp-form select {
+	padding-right: 32px;
+}
+
+.tsrp-form input:focus,
+.tsrp-form select:focus,
+.tsrp-form textarea:focus {
+	border-color: var(--tsrp-accent);
+	box-shadow: 0 0 0 1px var(--tsrp-accent);
+	outline: none;
+}
+
+.tsrp-form input:disabled,
+.tsrp-form select:disabled,
+.tsrp-form textarea:disabled {
+	background: #f6f7f7;
+	color: var(--tsrp-muted);
+}
+
+.tsrp-field .description,
+.tsrp-fieldset > .description {
+	margin: 0;
+	color: var(--tsrp-muted);
+	font-size: 13px;
+}
+
+.tsrp-fieldset > .description { margin: -6px 0 14px; }
+
+.tsrp-input-group {
+	display: flex;
+	align-items: stretch;
+	max-width: 240px;
+}
+
+.tsrp-input-group input {
+	flex: 1;
+	min-width: 0;
+	border-top-right-radius: 0 !important;
+	border-bottom-right-radius: 0 !important;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.tsrp-input-group .tsrp-suffix {
+	display: flex;
+	align-items: center;
+	padding: 0 12px;
+	border: 1px solid #8c8f94;
+	border-left: 0;
+	border-radius: 0 6px 6px 0;
+	background: #f6f7f7;
+	color: var(--tsrp-muted);
+	font-weight: 600;
+}
+
+.tsrp-input-group .tsrp-pct { max-width: 90px; }
+
+.tsrp-input-group-lg input {
+	min-height: 46px !important;
+	font-size: 20px !important;
+	font-weight: 600;
+}
+
+.tsrp-check {
+	display: inline-flex;
+	gap: 8px;
+	align-items: center;
+	font-weight: 500;
+}
+
+/* Export comptable */
+.tsrp-export {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+	margin: 0 0 10px;
+	padding: 10px 14px;
+	background: #fff;
+	border: 1px solid var(--tsrp-line);
+	border-radius: var(--tsrp-radius);
+}
+
+.tsrp-export .dashicons { color: var(--tsrp-muted); }
+.tsrp-export strong { margin-right: 6px; }
+.tsrp-export label { display: inline-flex; gap: 6px; align-items: center; }
+
+/* Dossier */
+.tsrp-dossier-table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+.tsrp-dossier-table th,
+.tsrp-dossier-table td {
+	padding: 9px 8px;
+	border-bottom: 1px solid var(--tsrp-line-soft);
+	text-align: left;
+	vertical-align: middle;
+}
+
+.tsrp-dossier-table th {
+	color: var(--tsrp-muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.tsrp-dossier-table .num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.tsrp-dossier-table tr.is-current td { background: var(--tsrp-accent-soft); }
+
+.tsrp-dossier-totals {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 28px;
+	margin: 14px 0 4px;
+}
+
+.tsrp-dossier-totals div { display: flex; flex-direction: column; }
+.tsrp-dossier-totals span { color: var(--tsrp-muted); font-size: 12px; }
+.tsrp-dossier-totals strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+
+.tsrp-dossier-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
 
 .tsrp-lock {
 	display: flex;

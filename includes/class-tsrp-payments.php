@@ -21,6 +21,8 @@ class TSRP_Payments {
 		add_action( 'restrict_manage_posts', [ __CLASS__, 'filters_ui' ] );
 		add_action( 'pre_get_posts', [ __CLASS__, 'filters_query' ] );
 		add_filter( 'views_edit-' . TSRP_CPT, [ __CLASS__, 'dashboard' ] );
+		add_filter( 'posts_search', [ __CLASS__, 'search' ], 10, 2 );
+		add_action( 'admin_post_tsrp_export', [ __CLASS__, 'action_export' ] );
 		add_filter( 'admin_body_class', [ __CLASS__, 'admin_body_class' ] );
 
 		add_action( 'admin_post_tsrp_send_email', [ __CLASS__, 'action_send_email' ] );
@@ -68,6 +70,7 @@ class TSRP_Payments {
 	public static function types() {
 		return [
 			'acompte' => 'Acompte',
+			'solde'   => 'Solde',
 			'caution' => 'Caution',
 		];
 	}
@@ -126,6 +129,12 @@ class TSRP_Payments {
 			'secured_at'   => (string) $m( 'secured_at' ),
 			'released_at'  => (string) $m( 'released_at' ),
 			'created'      => (string) get_post_field( 'post_date', $id ),
+			'lang'         => ( 'en' === $m( 'lang' ) ) ? 'en' : 'fr',
+			'due'          => (string) $m( 'due' ),
+			'dossier'      => (int) $m( 'dossier', (int) $id ),
+			'refunded'     => (int) $m( 'refunded_amount', 0 ),
+			'debits'       => is_array( get_post_meta( $id, '_tsrp_debits', true ) ) ? get_post_meta( $id, '_tsrp_debits', true ) : [],
+			'card_removed' => (bool) $m( 'card_removed', false ),
 		];
 	}
 
@@ -219,6 +228,69 @@ class TSRP_Payments {
 			'msg'  => (string) $message,
 		];
 		update_post_meta( $id, '_tsrp_log', array_slice( $log, -60 ) );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Dossiers (acompte, solde et caution d’une même prestation)          */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Demandes du dossier, la demande d’origine en premier.
+	 */
+	public static function dossier_ids( $dossier ) {
+		$dossier = (int) $dossier;
+		$ids     = get_posts(
+			[
+				'post_type'      => TSRP_CPT,
+				'post_status'    => 'publish',
+				'posts_per_page' => 50,
+				'fields'         => 'ids',
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+				'no_found_rows'  => true,
+				'meta_query'     => [
+					[
+						'key'   => '_tsrp_dossier',
+						'value' => $dossier,
+					],
+				],
+			]
+		);
+		if ( TSRP_CPT === get_post_type( $dossier ) && 'publish' === get_post_status( $dossier ) ) {
+			array_unshift( $ids, $dossier );
+		}
+		return array_values( array_unique( array_map( 'intval', $ids ) ) );
+	}
+
+	/**
+	 * Somme déjà réglée sur la prestation (acomptes et soldes payés, remboursements déduits).
+	 */
+	public static function dossier_paid( $dossier, $exclude = 0 ) {
+		$sum = 0;
+		foreach ( self::dossier_ids( $dossier ) as $id ) {
+			if ( (int) $exclude === $id ) {
+				continue;
+			}
+			$d = self::data( $id );
+			if ( 'caution' !== $d['type'] && in_array( $d['status'], [ 'paid', 'refunded' ], true ) ) {
+				$sum += max( 0, $d['amount'] - $d['refunded'] );
+			}
+		}
+		return $sum;
+	}
+
+	/**
+	 * Total de la prestation : celui saisi sur une demande du dossier (le plus récent).
+	 */
+	public static function dossier_total( $dossier ) {
+		$total = 0;
+		foreach ( self::dossier_ids( $dossier ) as $id ) {
+			$t = (int) get_post_meta( $id, '_tsrp_total', true );
+			if ( $t > 0 ) {
+				$total = $t;
+			}
+		}
+		return $total;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -468,6 +540,10 @@ class TSRP_Payments {
 		if ( 'acompte' === $type && $amount <= 0 && $total > 0 && $pct > 0 ) {
 			$amount = (int) round( $total * min( 100, $pct ) / 100 );
 		}
+		if ( 'solde' === $type && $amount <= 0 && $total > 0 ) {
+			$post_id = isset( $_POST['post_ID'] ) ? absint( $_POST['post_ID'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification
+			$amount  = max( 0, $total - ( $post_id ? self::dossier_paid( self::data( $post_id )['dossier'], $post_id ) : 0 ) );
+		}
 		return $amount;
 	}
 
@@ -556,84 +632,124 @@ class TSRP_Payments {
 		$is_new = ( '' === $d['token'] );
 		$locked = ( ! $is_new && 'pending' !== $d['status'] );
 		$dis    = $locked ? ' disabled' : '';
-		$amount = $d['amount'] ? number_format( $d['amount'] / 100, 2, ',', '' ) : '';
+		$money  = function ( $cents ) {
+			return $cents ? number_format( $cents / 100, 2, ',', '' ) : '';
+		};
 		$symbol = ( 'eur' === strtolower( $d['currency'] ) ) ? '€' : strtoupper( $d['currency'] );
+		$pct    = $d['pct'] ? $d['pct'] : (float) TSRP_Settings::get( 'acompte_pct' );
+		$cdef   = (int) TSRP_Settings::get( 'caution_default' );
+		$due    = $d['due'];
+		if ( $is_new && '' === $due && (int) TSRP_Settings::get( 'due_days' ) > 0 ) {
+			$due = wp_date( 'Y-m-d', time() + (int) TSRP_Settings::get( 'due_days' ) * DAY_IN_SECONDS );
+		}
 
 		wp_nonce_field( 'tsrp_save', 'tsrp_nonce' );
 
 		if ( $locked ) {
-			echo '<p class="tsrp-lock">Cette demande n’est plus modifiable : son statut est « ' . esc_html( self::status_label( $d['status'] ) ) . ' ».</p>';
+			echo '<p class="tsrp-lock"><span class="dashicons dashicons-lock" aria-hidden="true"></span>Cette demande n’est plus modifiable : son statut est « ' . esc_html( self::status_label( $d['status'] ) ) . ' ».</p>';
 		}
 		?>
-		<table class="form-table tsrp-form" role="presentation">
-			<tr>
-				<th scope="row"><label for="tsrp_client_name">Nom du client</label></th>
-				<td><input type="text" id="tsrp_client_name" name="tsrp_client_name" class="regular-text" value="<?php echo esc_attr( $d['client_name'] ); ?>" placeholder="ex. Camille Martin"<?php echo $dis; // phpcs:ignore ?>></td>
-			</tr>
-			<tr>
-				<th scope="row"><label for="tsrp_client_email">E-mail du client</label></th>
-				<td><input type="email" id="tsrp_client_email" name="tsrp_client_email" class="regular-text" value="<?php echo esc_attr( $d['client_email'] ); ?>"<?php echo $dis; // phpcs:ignore ?>></td>
-			</tr>
-			<tr>
-				<th scope="row"><label for="tsrp_type">Type de paiement</label></th>
-				<td>
-					<select id="tsrp_type" name="tsrp_type"<?php echo $dis; // phpcs:ignore ?>>
-						<?php foreach ( self::types() as $key => $label ) : ?>
-							<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $d['type'], $key ); ?>><?php echo esc_html( $label ); ?></option>
-						<?php endforeach; ?>
-					</select>
-				</td>
-			</tr>
-			<tr class="tsrp-only-caution">
-				<th scope="row"><label for="tsrp_caution_mode">Mode de caution</label></th>
-				<td>
-					<select id="tsrp_caution_mode" name="tsrp_caution_mode"<?php echo $dis; // phpcs:ignore ?>>
-						<?php foreach ( self::caution_modes() as $key => $label ) : ?>
-							<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $d['caution_mode'], $key ); ?>><?php echo esc_html( $label ); ?></option>
-						<?php endforeach; ?>
-					</select>
-					<p class="description">Empreinte : à envoyer au plus 6 jours avant l’événement (elle expire au bout de 7 jours).</p>
-				</td>
-			</tr>
-			<tr class="tsrp-only-acompte">
-				<th scope="row"><label for="tsrp_total">Total de la prestation</label></th>
-				<td>
-					<input type="text" id="tsrp_total" name="tsrp_total" class="small-text" inputmode="decimal" value="<?php echo $d['total'] ? esc_attr( number_format( $d['total'] / 100, 2, ',', '' ) ) : ''; ?>" placeholder="1500,00"<?php echo $dis; // phpcs:ignore ?>> <?php echo esc_html( $symbol ); ?>
-					× <input type="text" id="tsrp_pct" name="tsrp_pct" class="tiny-text" inputmode="decimal" value="<?php echo esc_attr( str_replace( '.', ',', (string) ( $d['pct'] ? $d['pct'] : TSRP_Settings::get( 'acompte_pct' ) ) ) ); ?>"<?php echo $dis; // phpcs:ignore ?>> %
-					<p class="description">Optionnel : le montant de l’acompte est calculé automatiquement.</p>
-				</td>
-			</tr>
-			<tr>
-				<th scope="row"><label for="tsrp_amount">Montant</label></th>
-				<td>
-					<?php $cdef = (int) TSRP_Settings::get( 'caution_default' ); ?>
-					<input type="text" id="tsrp_amount" name="tsrp_amount" class="small-text" inputmode="decimal" value="<?php echo esc_attr( $amount ); ?>" placeholder="500,00" data-caution-default="<?php echo $cdef ? esc_attr( number_format( $cdef / 100, 2, ',', '' ) ) : ''; ?>"<?php echo $dis; // phpcs:ignore ?>> <?php echo esc_html( $symbol ); ?>
-					<p class="description">Minimum 0,50. La virgule ou le point sont acceptés.</p>
-				</td>
-			</tr>
-			<tr>
-				<th scope="row"><label for="tsrp_label">Prestation / événement</label></th>
-				<td>
-					<input type="text" id="tsrp_label" name="tsrp_label" class="large-text" value="<?php echo esc_attr( $d['label'] ); ?>" placeholder="ex. Prestation – lieu – 12 juin 2027"<?php echo $dis; // phpcs:ignore ?>>
-					<p class="description">Affiché au client sur la page de paiement, dans l’e-mail et sur Stripe.</p>
-				</td>
-			</tr>
-			<tr>
-				<th scope="row"><label for="tsrp_message">Message personnel</label></th>
-				<td>
-					<textarea id="tsrp_message" name="tsrp_message" class="large-text" rows="3" placeholder="Optionnel – un petit mot ajouté dans l’e-mail"<?php echo $dis; // phpcs:ignore ?>><?php echo esc_textarea( $d['message'] ); ?></textarea>
-				</td>
-			</tr>
+		<div class="tsrp-form">
+			<fieldset class="tsrp-fieldset">
+				<legend>Client</legend>
+				<div class="tsrp-grid">
+					<p class="tsrp-field">
+						<label for="tsrp_client_name">Nom du client</label>
+						<input type="text" id="tsrp_client_name" name="tsrp_client_name" value="<?php echo esc_attr( $d['client_name'] ); ?>" placeholder="ex. Camille Martin" autocomplete="off"<?php echo $dis; // phpcs:ignore ?>>
+					</p>
+					<p class="tsrp-field">
+						<label for="tsrp_client_email">E-mail du client</label>
+						<input type="email" id="tsrp_client_email" name="tsrp_client_email" value="<?php echo esc_attr( $d['client_email'] ); ?>" placeholder="ex. camille@exemple.fr" autocomplete="off"<?php echo $dis; // phpcs:ignore ?>>
+					</p>
+					<p class="tsrp-field tsrp-field-narrow">
+						<label for="tsrp_lang">Langue du client</label>
+						<select id="tsrp_lang" name="tsrp_lang"<?php echo $dis; // phpcs:ignore ?>>
+							<option value="fr" <?php selected( $d['lang'], 'fr' ); ?>>Français</option>
+							<option value="en" <?php selected( $d['lang'], 'en' ); ?>>Anglais</option>
+						</select>
+						<span class="description">Page de paiement, e-mails et page Stripe.</span>
+					</p>
+				</div>
+			</fieldset>
+
+			<fieldset class="tsrp-fieldset">
+				<legend>Paiement</legend>
+				<div class="tsrp-grid">
+					<p class="tsrp-field tsrp-field-narrow">
+						<label for="tsrp_type">Type de paiement</label>
+						<select id="tsrp_type" name="tsrp_type"<?php echo $dis; // phpcs:ignore ?>>
+							<?php foreach ( self::types() as $key => $label ) : ?>
+								<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $d['type'], $key ); ?>><?php echo esc_html( $label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+					</p>
+					<p class="tsrp-field tsrp-only-caution">
+						<label for="tsrp_caution_mode">Mode de caution</label>
+						<select id="tsrp_caution_mode" name="tsrp_caution_mode"<?php echo $dis; // phpcs:ignore ?>>
+							<?php foreach ( self::caution_modes() as $key => $label ) : ?>
+								<option value="<?php echo esc_attr( $key ); ?>" <?php selected( $d['caution_mode'], $key ); ?>><?php echo esc_html( $label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+						<span class="description">Empreinte : à envoyer au plus 6 jours avant l’événement (elle expire au bout de 7 jours).</span>
+					</p>
+				</div>
+
+				<div class="tsrp-grid tsrp-only-total">
+					<p class="tsrp-field tsrp-field-narrow">
+						<label for="tsrp_total">Total de la prestation</label>
+						<span class="tsrp-input-group">
+							<input type="text" id="tsrp_total" name="tsrp_total" class="tsrp-money" inputmode="decimal" value="<?php echo esc_attr( $money( $d['total'] ) ); ?>" placeholder="1 500,00"<?php echo $dis; // phpcs:ignore ?>>
+							<span class="tsrp-suffix"><?php echo esc_html( $symbol ); ?></span>
+						</span>
+					</p>
+					<p class="tsrp-field tsrp-field-narrow tsrp-only-acompte">
+						<label for="tsrp_pct">Pourcentage d’acompte</label>
+						<span class="tsrp-input-group">
+							<input type="text" id="tsrp_pct" name="tsrp_pct" class="tsrp-pct" inputmode="decimal" value="<?php echo esc_attr( str_replace( '.', ',', (string) $pct ) ); ?>"<?php echo $dis; // phpcs:ignore ?>>
+							<span class="tsrp-suffix">%</span>
+						</span>
+					</p>
+				</div>
+				<p class="description tsrp-only-total">Optionnel. Acompte : le montant est calculé depuis le total. Solde : le total moins les acomptes déjà payés du dossier.</p>
+
+				<div class="tsrp-grid">
+					<p class="tsrp-field tsrp-field-narrow">
+						<label for="tsrp_amount">Montant demandé</label>
+						<span class="tsrp-input-group tsrp-input-group-lg">
+							<input type="text" id="tsrp_amount" name="tsrp_amount" class="tsrp-money" inputmode="decimal" value="<?php echo esc_attr( $money( $d['amount'] ) ); ?>" placeholder="500,00" data-caution-default="<?php echo esc_attr( $money( $cdef ) ); ?>"<?php echo $dis; // phpcs:ignore ?>>
+							<span class="tsrp-suffix"><?php echo esc_html( $symbol ); ?></span>
+						</span>
+						<span class="description">Minimum 0,50. Virgule ou point acceptés, ex. « 1 250,50 ».</span>
+					</p>
+					<p class="tsrp-field tsrp-field-narrow">
+						<label for="tsrp_due">Date limite de paiement</label>
+						<input type="date" id="tsrp_due" name="tsrp_due" value="<?php echo esc_attr( $due ); ?>"<?php echo $dis; // phpcs:ignore ?>>
+						<span class="description">Optionnel. Après cette date, le lien ne permet plus de payer.</span>
+					</p>
+				</div>
+			</fieldset>
+
+			<fieldset class="tsrp-fieldset">
+				<legend>Présentation au client</legend>
+				<p class="tsrp-field tsrp-field-wide">
+					<label for="tsrp_label">Prestation / événement</label>
+					<input type="text" id="tsrp_label" name="tsrp_label" value="<?php echo esc_attr( $d['label'] ); ?>" placeholder="ex. Prestation – lieu – 12 juin 2027"<?php echo $dis; // phpcs:ignore ?>>
+					<span class="description">Affiché sur la page de paiement, dans l’e-mail et sur Stripe.</span>
+				</p>
+				<p class="tsrp-field tsrp-field-wide">
+					<label for="tsrp_message">Message personnel</label>
+					<textarea id="tsrp_message" name="tsrp_message" rows="4" placeholder="Optionnel – un petit mot ajouté dans l’e-mail"<?php echo $dis; // phpcs:ignore ?>><?php echo esc_textarea( $d['message'] ); ?></textarea>
+				</p>
+			</fieldset>
+
 			<?php if ( ! $locked ) : ?>
-			<tr>
-				<th scope="row">E-mail au client</th>
-				<td>
-					<label><input type="checkbox" name="tsrp_send_email" value="1" <?php checked( $is_new ); ?>> Envoyer la demande par e-mail au client lors de l’enregistrement</label>
-					<p class="description">Vous pourrez aussi (re)envoyer l’e-mail plus tard, ou copier le lien pour l’envoyer vous-même.</p>
-				</td>
-			</tr>
+			<fieldset class="tsrp-fieldset tsrp-fieldset-last">
+				<legend>Envoi</legend>
+				<label class="tsrp-check"><input type="checkbox" name="tsrp_send_email" value="1" <?php checked( $is_new ); ?>> Envoyer la demande par e-mail au client lors de l’enregistrement</label>
+				<p class="description">Vous pourrez aussi (re)envoyer l’e-mail plus tard, ou copier le lien pour l’envoyer vous-même.<?php echo TSRP_Settings::get( 'reminder_days' ) ? ' Relances automatiques : J+' . esc_html( str_replace( ',', ', J+', (string) TSRP_Settings::get( 'reminder_days' ) ) ) . ' si la demande n’est pas réglée.' : ''; ?></p>
+			</fieldset>
 			<?php endif; ?>
-		</table>
+		</div>
 		<?php
 	}
 
@@ -814,6 +930,9 @@ class TSRP_Payments {
 			$cmode  = isset( $_POST['tsrp_caution_mode'] ) ? sanitize_key( wp_unslash( $_POST['tsrp_caution_mode'] ) ) : TSRP_Settings::get( 'caution_mode' );
 			$cmode  = array_key_exists( $cmode, self::caution_modes() ) ? $cmode : 'empreinte';
 			$label  = isset( $_POST['tsrp_label'] ) ? sanitize_text_field( wp_unslash( $_POST['tsrp_label'] ) ) : '';
+			$lang   = ( isset( $_POST['tsrp_lang'] ) && 'en' === $_POST['tsrp_lang'] ) ? 'en' : 'fr';
+			$due    = isset( $_POST['tsrp_due'] ) ? sanitize_text_field( wp_unslash( $_POST['tsrp_due'] ) ) : '';
+			$due    = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $due ) ? $due : '';
 			$msg    = isset( $_POST['tsrp_message'] ) ? sanitize_textarea_field( wp_unslash( $_POST['tsrp_message'] ) ) : '';
 
 			if ( '' === $name ) {
@@ -848,7 +967,9 @@ class TSRP_Payments {
 			update_post_meta( $post_id, '_tsrp_amount', $amount );
 			update_post_meta( $post_id, '_tsrp_label', $label );
 			update_post_meta( $post_id, '_tsrp_message', $msg );
-			if ( 'acompte' === $type && $total > 0 ) {
+			update_post_meta( $post_id, '_tsrp_lang', $lang );
+			update_post_meta( $post_id, '_tsrp_due', $due );
+			if ( in_array( $type, [ 'acompte', 'solde' ], true ) && $total > 0 ) {
 				update_post_meta( $post_id, '_tsrp_total', $total );
 				update_post_meta( $post_id, '_tsrp_pct', $pct );
 			} else {
@@ -1016,10 +1137,114 @@ class TSRP_Payments {
 			echo '</div>';
 		}
 		echo '</div>';
+		echo '<form class="tsrp-export" method="get" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="tsrp_export">';
+		wp_nonce_field( 'tsrp_export', '_wpnonce', false );
+		echo '<span class="dashicons dashicons-media-spreadsheet" aria-hidden="true"></span><strong>Export comptable</strong>';
+		echo '<label>du <input type="date" name="from" value="' . esc_attr( wp_date( 'Y-m-01' ) ) . '"></label>';
+		echo '<label>au <input type="date" name="to" value="' . esc_attr( wp_date( 'Y-m-d' ) ) . '"></label>';
+		echo '<button type="submit" class="button">Télécharger le CSV</button>';
+		echo '</form>';
 		if ( 'live' !== $mode ) {
 			echo '<p class="tsrp-dashboard-note">' . self::mode_badge( $mode ) . ' Chiffres des demandes créées en mode ' . esc_html( strtolower( TSRP_Settings::mode_label( $mode ) ) ) . '.</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
 		}
 		return $views;
+	}
+
+	/**
+	 * Recherche dans la liste : nom, e-mail, prestation du client, et référence (TSR-0012).
+	 */
+	public static function search( $search, $query ) {
+		if ( ! is_admin() || ! $query->is_main_query() || TSRP_CPT !== $query->get( 'post_type' ) ) {
+			return $search;
+		}
+		$term = trim( (string) $query->get( 's' ) );
+		if ( '' === $term ) {
+			return $search;
+		}
+		global $wpdb;
+		$like = '%' . $wpdb->esc_like( $term ) . '%';
+		$ref  = preg_match( '/^(?:tsr-?)?0*(\d+)$/i', $term, $m ) ? (int) $m[1] : 0;
+		return $wpdb->prepare(
+			" AND ( {$wpdb->posts}.post_title LIKE %s OR {$wpdb->posts}.ID = %d OR {$wpdb->posts}.ID IN ( SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key IN ( '_tsrp_client_email', '_tsrp_client_name', '_tsrp_label' ) AND meta_value LIKE %s ) ) ",
+			$like,
+			$ref,
+			$like
+		);
+	}
+
+	/**
+	 * Export CSV (séparateur « ; », UTF-8 avec BOM : s’ouvre directement dans Excel).
+	 */
+	public static function action_export() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Action non autorisée.', '', [ 'response' => 403 ] );
+		}
+		check_admin_referer( 'tsrp_export' );
+		$from = isset( $_GET['from'] ) ? sanitize_text_field( wp_unslash( $_GET['from'] ) ) : '';
+		$to   = isset( $_GET['to'] ) ? sanitize_text_field( wp_unslash( $_GET['to'] ) ) : '';
+		$args = [
+			'post_type'      => TSRP_CPT,
+			'post_status'    => 'publish',
+			'posts_per_page' => -1,
+			'fields'         => 'ids',
+			'orderby'        => 'date',
+			'order'          => 'ASC',
+			'no_found_rows'  => true,
+		];
+		$range = [];
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $from ) ) {
+			$range['after'] = $from;
+		}
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $to ) ) {
+			$range['before'] = $to;
+		}
+		if ( $range ) {
+			$range['inclusive'] = true;
+			$args['date_query'] = [ $range ];
+		}
+
+		nocache_headers();
+		header( 'Content-Type: text/csv; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="paiements-' . gmdate( 'Y-m-d' ) . '.csv"' );
+		$out = fopen( 'php://output', 'w' );
+		fwrite( $out, "\xEF\xBB\xBF" );
+		$num = function ( $cents ) {
+			return number_format( $cents / 100, 2, ',', '' );
+		};
+		fputcsv( $out, [ 'Référence', 'Dossier', 'Date de la demande', 'Client', 'E-mail', 'Type', 'Prestation', 'Devise', 'Montant demandé', 'Statut', 'Mode', 'Payé / débité le', 'Montant encaissé', 'Montant remboursé', 'Paiement Stripe' ], ';' );
+		foreach ( get_posts( $args ) as $id ) {
+			$d         = self::data( $id );
+			$collected = 0;
+			if ( in_array( $d['status'], [ 'paid', 'refunded' ], true ) ) {
+				$collected = $d['amount'];
+			} elseif ( $d['debited'] ) {
+				$collected = $d['debited'];
+			}
+			fputcsv(
+				$out,
+				[
+					$d['ref'],
+					self::reference( $d['dossier'] ),
+					mysql2date( 'd/m/Y', $d['created'] ),
+					$d['client_name'],
+					$d['client_email'],
+					self::type_label( $d['type'] ),
+					$d['label'],
+					strtoupper( $d['currency'] ),
+					$num( $d['amount'] ),
+					self::status_label( $d['status'] ),
+					TSRP_Settings::mode_label( $d['mode'] ),
+					$d['paid_at'] ? mysql2date( 'd/m/Y H:i', $d['paid_at'] ) : '',
+					$num( $collected ),
+					$num( 'refunded' === $d['status'] && ! $d['refunded'] ? $collected : $d['refunded'] ),
+					$d['intent'],
+				],
+				';'
+			);
+		}
+		fclose( $out );
+		exit;
 	}
 
 	public static function row_actions( $actions, $post ) {
@@ -1130,6 +1355,20 @@ class TSRP_Payments {
 
 	public static function action_cancel() {
 		$id = self::guard();
+		if ( 'pending' !== self::status( $id ) ) {
+			TSRP_Settings::flash( 'error', 'Seule une demande en attente peut être annulée.' );
+			self::back( $id );
+		}
+		// On ferme d’abord les pages Stripe ouvertes : sinon le client pourrait encore payer.
+		$closed = self::expire_sessions( $id );
+		if ( 'pending' !== self::status( $id ) ) {
+			TSRP_Settings::flash( 'warning', 'Le client vient de régler la demande : elle n’a pas été annulée.' );
+			self::back( $id );
+		}
+		if ( ! $closed ) {
+			TSRP_Settings::flash( 'error', 'Annulation impossible pour l’instant : une page de paiement Stripe ouverte n’a pas pu être fermée. Réessayez dans un instant.' );
+			self::back( $id );
+		}
 		if ( self::transition( $id, 'pending', 'cancelled' ) ) {
 			self::log( $id, 'Demande annulée.' );
 			TSRP_Settings::flash( 'success', 'Demande annulée : le lien de paiement n’est plus actif.' );
