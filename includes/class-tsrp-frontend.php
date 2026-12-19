@@ -190,6 +190,27 @@ class TSRP_Frontend {
 		}
 		// Les blocs d’un thème « bloc » (FSE) ne se chargent pas via get_header() : page autonome.
 		self::$standalone = ! ( TSRP_Settings::get( 'use_theme_layout' ) && ! wp_is_block_theme() );
+		if ( ! self::$standalone ) {
+			add_filter( 'body_class', [ __CLASS__, 'body_class' ], 99 );
+		}
+	}
+
+	/**
+	 * Classes du <body> dans l’en-tête et le pied de page du thème.
+	 *
+	 * La page de paiement n’est pas une page WordPress : WordPress la prend pour la page
+	 * des articles (« blog ») et Elementor n’ajoute pas la classe de son kit. Or les couleurs,
+	 * polices et largeurs globales d’Elementor ne s’appliquent qu’aux pages qui ont cette
+	 * classe : sans elle, l’en-tête et le pied de page s’affichent différemment.
+	 */
+	public static function body_class( $classes ) {
+		$classes = array_diff( $classes, [ 'blog', 'home', 'archive', 'error404', 'search' ] );
+		$classes[] = 'tsrp-payment-page';
+		$kit = (int) get_option( 'elementor_active_kit' );
+		if ( $kit && defined( 'ELEMENTOR_VERSION' ) ) {
+			$classes[] = 'elementor-kit-' . $kit;
+		}
+		return array_values( array_unique( $classes ) );
 	}
 
 	/* ------------------------------------------------------------------ */
