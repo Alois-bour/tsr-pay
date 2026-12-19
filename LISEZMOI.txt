@@ -1,0 +1,43 @@
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.1.0)
+================================================
+
+Demandes d'acompte et de caution payées par carte via Stripe Checkout.
+
+INSTALLATION
+1. WordPress > Extensions > Ajouter > Téléverser une extension : choisir tsr-paiements.zip, installer, activer.
+2. Menu "Paiements" > "Réglages".
+3. Le mode SIMULATION est actif par défaut : aucun compte Stripe ni clé nécessaire.
+   Le client arrive sur une page de test du site ("Payer (simulation)" / "Simuler un refus").
+4. Cliquer sur "M'envoyer un e-mail d'essai" pour voir le rendu des e-mails.
+
+MODES
+- Simulation : sans Stripe, tout est imité (statuts, e-mails, empreinte, débit, libération).
+- Test Stripe : vraie page Stripe avec la clé sk_test_..., cartes de test, aucun argent réel.
+- Live : vrais paiements.
+
+CAUTION (au choix, par défaut dans les réglages et demande par demande)
+- Empreinte : montant bloqué sans débit, 7 jours maximum. À envoyer peu avant l'événement.
+- Carte enregistrée : rien n'est bloqué ; débit possible plus tard en cas de casse.
+- Paiement remboursable : débité puis remboursé (frais Stripe non rendus).
+Dans la fiche : "Débiter tout ou partie" ou "Libérer la caution".
+
+ACOMPTE
+Saisir le total de la prestation : l'acompte est calculé avec le pourcentage (30 % par défaut).
+
+TESTER UN PAIEMENT (mode test Stripe)
+1. Paiements > Nouvelle demande : nom, e-mail, type, montant, prestation. Enregistrer.
+2. Ouvrir le lien de paiement (colonne de droite), cliquer sur "Payer".
+3. Sur Stripe, carte 4242 4242 4242 4242, date future, CVC au choix.
+4. Retour sur le site : la demande passe à "Payé" et les e-mails partent.
+   Autres cartes de test : 4000 0000 0000 0002 (refusée), 4000 0025 0000 3155 (authentification 3D Secure).
+
+PASSER EN PRODUCTION
+1. Ajouter la clé secrète LIVE (sk_live_...) dans les réglages.
+2. Créer le webhook (réglages, section 3) et coller son secret whsec_...
+3. Choisir "Mode live" et enregistrer. Faire un premier vrai paiement de faible montant, puis le rembourser.
+
+CONSEILS
+- Si le lien /paiement/... renvoie une erreur 404 : Réglages > Permaliens > Enregistrer.
+- Le webhook est à l'adresse affichée dans les réglages (?tsrp-webhook=1). Si une extension de sécurité ou de cache la bloque, l'autoriser.
+- Les clés peuvent être mises dans wp-config.php (voir réglages) pour ne pas les stocker en base.
+- La désinstallation supprime les réglages mais conserve l'historique des demandes.

@@ -1,0 +1,280 @@
+/* Paiements Stripe : page de paiement (tout est préfixé .tsrp-) */
+
+.tsrp-page,
+.tsrp-page * {
+	box-sizing: border-box;
+}
+
+.tsrp-page {
+	background: var(--tsrp-bg, #faf7f3);
+	color: var(--tsrp-text, #3a3532);
+	font-family: var(--tsrp-font-body, inherit);
+	font-size: 16px;
+	line-height: 1.65;
+	padding: 56px 16px 72px;
+}
+
+body.tsrp-standalone {
+	margin: 0;
+	background: var(--tsrp-bg, #faf7f3);
+}
+
+.tsrp-standalone .tsrp-page {
+	min-height: 100vh;
+	padding-top: 40px;
+}
+
+.tsrp-wrap {
+	max-width: 620px;
+	margin: 0 auto;
+}
+
+.tsrp-card {
+	background: var(--tsrp-card, #fff);
+	border-top: 4px solid var(--tsrp-primary, #8c6e3f);
+	border-radius: 10px;
+	box-shadow: 0 14px 44px rgba(60, 45, 30, 0.09);
+	padding: 44px 40px;
+	text-align: center;
+}
+
+.tsrp-page .tsrp-brand {
+	margin: 0 0 26px;
+}
+
+.tsrp-page .tsrp-brand img {
+	display: block;
+	max-width: 190px;
+	height: auto;
+	margin: 0 auto;
+}
+
+.tsrp-page .tsrp-brand-text {
+	font-family: var(--tsrp-font-heading, inherit);
+	font-size: 22px;
+	letter-spacing: 0.18em;
+	text-transform: uppercase;
+	color: var(--tsrp-primary, #8c6e3f);
+}
+
+.tsrp-page .tsrp-badge {
+	display: inline-block;
+	padding: 4px 14px;
+	margin: 0 0 14px;
+	border-radius: 999px;
+	background: var(--tsrp-soft, #f3ece3);
+	color: var(--tsrp-primary, #8c6e3f);
+	font-size: 12px;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+}
+
+.tsrp-page .tsrp-title {
+	margin: 0 0 12px;
+	padding: 0;
+	font-family: var(--tsrp-font-heading, inherit);
+	font-size: 32px;
+	line-height: 1.2;
+	font-weight: 400;
+	color: var(--tsrp-text, #3a3532);
+}
+
+.tsrp-page .tsrp-lead {
+	margin: 0 0 8px;
+	color: var(--tsrp-text, #3a3532);
+}
+
+.tsrp-page .tsrp-amount {
+	margin: 22px 0 6px;
+	font-family: var(--tsrp-font-heading, inherit);
+	font-size: 48px;
+	line-height: 1.1;
+	color: var(--tsrp-primary, #8c6e3f);
+}
+
+.tsrp-page .tsrp-note {
+	margin: 0 auto 22px;
+	max-width: 460px;
+	font-size: 14px;
+	color: var(--tsrp-muted, #7a736e);
+}
+
+.tsrp-page .tsrp-quote {
+	margin: 18px 0;
+	padding: 14px 18px;
+	border: 0;
+	border-left: 3px solid var(--tsrp-primary, #8c6e3f);
+	background: var(--tsrp-soft, #f3ece3);
+	text-align: left;
+	font-style: italic;
+	color: var(--tsrp-text, #3a3532);
+}
+
+.tsrp-page .tsrp-table {
+	width: 100%;
+	margin: 24px 0;
+	border-collapse: collapse;
+	background: var(--tsrp-soft, #f3ece3);
+	border-radius: 8px;
+	overflow: hidden;
+	text-align: left;
+}
+
+.tsrp-page .tsrp-table th,
+.tsrp-page .tsrp-table td {
+	padding: 12px 18px;
+	border: 0;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+	background: transparent;
+	font-size: 15px;
+	vertical-align: top;
+}
+
+.tsrp-page .tsrp-table tr:last-child th,
+.tsrp-page .tsrp-table tr:last-child td {
+	border-bottom: 0;
+}
+
+.tsrp-page .tsrp-table th {
+	width: 38%;
+	font-weight: 400;
+	color: var(--tsrp-muted, #7a736e);
+}
+
+.tsrp-page .tsrp-table td {
+	text-align: right;
+	color: var(--tsrp-text, #3a3532);
+}
+
+.tsrp-page button.tsrp-btn {
+	display: block;
+	width: 100%;
+	margin: 8px 0 0;
+	padding: 17px 24px;
+	border: 0;
+	border-radius: 6px;
+	background: var(--tsrp-primary, #8c6e3f);
+	color: var(--tsrp-primary-text, #fff);
+	font-family: var(--tsrp-font-body, inherit);
+	font-size: 17px;
+	letter-spacing: 0.02em;
+	line-height: 1.3;
+	text-transform: none;
+	cursor: pointer;
+	box-shadow: none;
+	transition: background 0.2s ease, transform 0.1s ease;
+}
+
+.tsrp-page button.tsrp-btn:hover,
+.tsrp-page button.tsrp-btn:focus {
+	background: var(--tsrp-primary-dark, #6f5730);
+	color: var(--tsrp-primary-text, #fff);
+}
+
+.tsrp-page button.tsrp-btn:active {
+	transform: translateY(1px);
+}
+
+.tsrp-page .tsrp-secure {
+	margin: 14px 0 0;
+	font-size: 13px;
+	color: var(--tsrp-muted, #7a736e);
+}
+
+.tsrp-page .tsrp-icon {
+	vertical-align: -2px;
+	margin-right: 4px;
+}
+
+.tsrp-page .tsrp-help {
+	margin: 22px 0 0;
+	font-size: 14px;
+	color: var(--tsrp-muted, #7a736e);
+}
+
+.tsrp-page .tsrp-help a {
+	color: var(--tsrp-primary, #8c6e3f);
+	text-decoration: underline;
+}
+
+.tsrp-page .tsrp-check {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 62px;
+	height: 62px;
+	margin: 0 auto 18px;
+	border-radius: 50%;
+	background: var(--tsrp-primary, #8c6e3f);
+	color: var(--tsrp-primary-text, #fff);
+}
+
+.tsrp-page .tsrp-alert {
+	margin: 18px 0 0;
+	padding: 12px 16px;
+	border-radius: 6px;
+	font-size: 14px;
+	text-align: left;
+}
+
+.tsrp-page .tsrp-alert-info {
+	background: var(--tsrp-soft, #f3ece3);
+}
+
+.tsrp-page .tsrp-alert-error {
+	background: #fbe9e7;
+	color: #8a2b1d;
+}
+
+.tsrp-page .tsrp-testbar {
+	margin: 0 0 16px;
+	padding: 10px 14px;
+	border-radius: 6px;
+	background: #fff4cc;
+	color: #6b5200;
+	font-size: 13px;
+	text-align: center;
+}
+
+.tsrp-page .tsrp-testbar code {
+	background: rgba(0, 0, 0, 0.06);
+	padding: 1px 6px;
+	border-radius: 3px;
+	font-size: 12px;
+}
+
+@media (max-width: 520px) {
+	.tsrp-page {
+		padding: 28px 12px 48px;
+	}
+
+	.tsrp-card {
+		padding: 30px 20px;
+	}
+
+	.tsrp-page .tsrp-title {
+		font-size: 26px;
+	}
+
+	.tsrp-page .tsrp-amount {
+		font-size: 40px;
+	}
+
+	.tsrp-page .tsrp-table th,
+	.tsrp-page .tsrp-table td {
+		padding: 10px 12px;
+	}
+}
+
+.tsrp-page button.tsrp-btn.tsrp-btn-secondary {
+	margin-top: 10px;
+	background: transparent;
+	color: var(--tsrp-text, #3a3532);
+	border: 1px solid rgba(0, 0, 0, 0.18);
+}
+
+.tsrp-page button.tsrp-btn.tsrp-btn-secondary:hover,
+.tsrp-page button.tsrp-btn.tsrp-btn-secondary:focus {
+	background: var(--tsrp-soft, #f3ece3);
+	color: var(--tsrp-text, #3a3532);
+}
