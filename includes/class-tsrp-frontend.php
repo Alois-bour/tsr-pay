@@ -199,12 +199,16 @@ class TSRP_Frontend {
 			. '--tsrp-primary-dark:' . TSRP_Settings::shade( $primary, -14 ) . ';'
 			. '--tsrp-primary-text:' . TSRP_Settings::contrast_text( $primary ) . ';'
 			. '--tsrp-text:' . TSRP_Settings::hex( 'color_text' ) . ';'
-			. '--tsrp-muted:' . TSRP_Settings::shade( TSRP_Settings::hex( 'color_text' ), 45 ) . ';'
+			. '--tsrp-muted:' . TSRP_Settings::shade( TSRP_Settings::hex( 'color_text' ), 38 ) . ';'
 			. '--tsrp-bg:' . TSRP_Settings::hex( 'color_bg' ) . ';'
 			. '--tsrp-card:' . TSRP_Settings::hex( 'color_card' ) . ';'
 			. '--tsrp-soft:' . TSRP_Settings::hex( 'color_soft' ) . ';'
+			. '--tsrp-accent:' . TSRP_Settings::hex( 'color_accent' ) . ';'
+			. '--tsrp-accent-text:' . TSRP_Settings::contrast_text( TSRP_Settings::hex( 'color_accent' ) ) . ';'
+			. '--tsrp-line:' . TSRP_Settings::shade( TSRP_Settings::hex( 'color_accent' ), -10 ) . ';'
 			. '--tsrp-font-heading:' . $clean( $o['font_heading'] ) . ';'
 			. '--tsrp-font-body:' . $clean( $o['font_body'] ) . ';'
+			. '--tsrp-font-ui:' . $clean( $o['font_ui'] ) . ';'
 			. '}';
 	}
 

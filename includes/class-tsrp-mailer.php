@@ -45,13 +45,16 @@ class TSRP_Mailer {
 		return $out;
 	}
 
+	/**
+	 * Pile de polices pour les e-mails : celle des réglages, puis une police
+	 * présente partout (la plupart des messageries n’affichent pas les polices web).
+	 *
+	 * @param string $which heading|body|ui.
+	 */
 	private static function font( $which ) {
-		$custom = trim( (string) TSRP_Settings::get( 'heading' === $which ? 'font_heading' : 'font_body' ) );
-		if ( 'heading' === $which ) {
-			$fallback = "Georgia, 'Times New Roman', serif";
-		} else {
-			$fallback = "'Helvetica Neue', Helvetica, Arial, sans-serif";
-		}
+		$keys     = [ 'heading' => 'font_heading', 'body' => 'font_body', 'ui' => 'font_ui' ];
+		$custom   = trim( (string) TSRP_Settings::get( isset( $keys[ $which ] ) ? $keys[ $which ] : 'font_body' ) );
+		$fallback = ( 'ui' === $which ) ? "'Helvetica Neue', Helvetica, Arial, sans-serif" : "Georgia, 'Times New Roman', serif";
 		return $custom ? $custom . ', ' . $fallback : $fallback;
 	}
 
@@ -113,14 +116,18 @@ class TSRP_Mailer {
 	public static function build( array $a ) {
 		$o       = TSRP_Settings::all();
 		$primary = TSRP_Settings::hex( 'color_primary' );
+		$accent  = TSRP_Settings::hex( 'color_accent' );
 		$text    = TSRP_Settings::hex( 'color_text' );
 		$bg      = TSRP_Settings::hex( 'color_bg' );
 		$card    = TSRP_Settings::hex( 'color_card' );
 		$soft    = TSRP_Settings::hex( 'color_soft' );
+		$line    = TSRP_Settings::shade( $accent, -10 );
 		$btn_txt = TSRP_Settings::contrast_text( $primary );
-		$muted   = TSRP_Settings::shade( $text, 45 );
+		$muted   = TSRP_Settings::shade( $text, 38 );
 		$fh      = self::font( 'heading' );
 		$fb      = self::font( 'body' );
+		$fu      = self::font( 'ui' );
+		$caps    = 'font-family:' . $fu . ';letter-spacing:.16em;text-transform:uppercase;';
 		$brand   = $o['brand_name'];
 
 		$title     = isset( $a['title'] ) ? $a['title'] : '';
@@ -136,68 +143,65 @@ class TSRP_Mailer {
 		$html  = '<!doctype html><html lang="fr"><head><meta charset="utf-8">';
 		$html .= '<meta name="viewport" content="width=device-width,initial-scale=1">';
 		$html .= '<meta name="x-apple-disable-message-reformatting">';
+		$html .= '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">';
 		$html .= '<title>' . esc_html( $title ) . '</title></head>';
 		$html .= '<body style="margin:0;padding:0;background:' . $bg . ';">';
 		$html .= '<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:' . $bg . ';">' . esc_html( $preheader ) . '</div>';
-		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:' . $bg . ';"><tr><td align="center" style="padding:32px 12px;">';
+		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:' . $bg . ';"><tr><td align="center" style="padding:40px 12px;">';
 		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;">';
 
 		// Logo ou nom de la marque.
-		$html .= '<tr><td align="center" style="padding:0 0 22px;">';
+		$html .= '<tr><td align="center" style="padding:0 0 28px;">';
 		if ( ! empty( $o['email_logo_url'] ) ) {
-			$html .= '<img src="' . esc_url( $o['email_logo_url'] ) . '" alt="' . esc_attr( $brand ) . '" width="170" style="display:block;border:0;outline:none;max-width:170px;height:auto;margin:0 auto;">';
+			$html .= '<img src="' . esc_url( $o['email_logo_url'] ) . '" alt="' . esc_attr( $brand ) . '" width="200" style="display:block;border:0;outline:none;max-width:200px;height:auto;margin:0 auto;">';
 		} else {
-			$html .= '<div style="font-family:' . $fh . ';font-size:22px;letter-spacing:.18em;text-transform:uppercase;color:' . $primary . ';">' . esc_html( $brand ) . '</div>';
+			$html .= '<div style="font-family:' . $fh . ';font-size:24px;letter-spacing:.22em;text-transform:uppercase;color:' . $text . ';">' . esc_html( $brand ) . '</div>';
 		}
 		$html .= '</td></tr>';
 
-		// Carte.
-		$html .= '<tr><td style="background:' . $card . ';border-top:4px solid ' . $primary . ';border-radius:8px;padding:40px 36px;font-family:' . $fb . ';font-size:16px;line-height:1.65;color:' . $text . ';">';
+		// Bandeau d’accent, puis carte.
+		$html .= '<tr><td style="height:6px;line-height:6px;font-size:0;background:' . $accent . ';">&nbsp;</td></tr>';
+		$html .= '<tr><td style="background:' . $card . ';border:1px solid ' . $line . ';border-top:0;padding:44px 40px 40px;font-family:' . $fb . ';font-size:17px;line-height:1.6;color:' . $text . ';">';
 
 		if ( $is_test ) {
-			$html .= '<div style="background:#FFF4CC;color:#6B5200;font-size:12px;letter-spacing:.06em;text-transform:uppercase;text-align:center;padding:8px 10px;border-radius:4px;margin:0 0 24px;">E-mail de test – aucun paiement réel</div>';
+			$html .= '<div style="' . $caps . 'border:1px dashed ' . $line . ';color:' . $text . ';font-size:11px;text-align:center;padding:9px 10px;margin:0 0 28px;">E-mail de test – aucun paiement réel</div>';
 		}
 
-		$html .= '<h1 style="margin:0 0 22px;font-family:' . $fh . ';font-size:28px;line-height:1.25;font-weight:normal;color:' . $text . ';text-align:center;">' . esc_html( $title ) . '</h1>';
+		$html .= '<h1 style="margin:0 0 26px;font-family:' . $fh . ';font-size:32px;line-height:1.2;font-weight:normal;color:' . $text . ';text-align:center;">' . esc_html( $title ) . '</h1>';
 
 		if ( $greeting ) {
-			$html .= '<p style="margin:0 0 14px;"><strong>' . esc_html( $greeting ) . '</strong></p>';
+			$html .= '<p style="margin:0 0 14px;">' . esc_html( $greeting ) . '</p>';
 		}
 		foreach ( $paras as $p ) {
 			$html .= '<p style="margin:0 0 14px;">' . esc_html( $p ) . '</p>';
 		}
 		if ( '' !== $quote ) {
-			$html .= '<div style="margin:18px 0;padding:14px 18px;border-left:3px solid ' . $primary . ';background:' . $soft . ';font-style:italic;">' . nl2br( esc_html( $quote ) ) . '</div>';
+			$html .= '<div style="margin:22px 0;padding:16px 20px;border-left:2px solid ' . $line . ';background:' . $soft . ';font-style:italic;">' . nl2br( esc_html( $quote ) ) . '</div>';
 		}
 
 		if ( $rows ) {
-			$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;background:' . $soft . ';border-radius:6px;"><tr><td style="padding:10px 20px;">';
-			$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
-			$last  = count( $rows );
-			$i     = 0;
+			$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0;border-top:1px solid ' . $line . ';">';
 			foreach ( $rows as $label => $value ) {
-				++$i;
-				$border = ( $i < $last ) ? 'border-bottom:1px solid ' . TSRP_Settings::shade( $soft, -8 ) . ';' : '';
-				$html  .= '<tr><td style="padding:11px 0;' . $border . 'font-size:14px;color:' . $muted . ';width:38%;vertical-align:top;">' . esc_html( $label ) . '</td>';
-				$html  .= '<td style="padding:11px 0;' . $border . 'font-size:15px;text-align:right;vertical-align:top;">' . esc_html( $value ) . '</td></tr>';
+				$html .= '<tr><td style="' . $caps . 'padding:13px 4px;border-bottom:1px solid ' . $line . ';font-size:11px;color:' . $muted . ';width:42%;vertical-align:baseline;">' . esc_html( $label ) . '</td>';
+				$html .= '<td style="padding:13px 4px;border-bottom:1px solid ' . $line . ';font-size:17px;text-align:right;vertical-align:baseline;color:' . $text . ';">' . esc_html( $value ) . '</td></tr>';
 			}
-			$html .= '</table></td></tr></table>';
+			$html .= '</table>';
 		}
 
 		if ( $cta && ! empty( $cta['url'] ) ) {
-			$html .= '<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 8px;"><tr>';
-			$html .= '<td align="center" bgcolor="' . $primary . '" style="border-radius:6px;">';
-			$html .= '<a href="' . esc_url( $cta['url'] ) . '" style="display:inline-block;padding:16px 34px;font-family:' . $fb . ';font-size:17px;color:' . $btn_txt . ';text-decoration:none;border-radius:6px;background:' . $primary . ';">' . esc_html( $cta['label'] ) . '</a>';
+			$html .= '<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:32px auto 8px;"><tr>';
+			$html .= '<td align="center" bgcolor="' . $primary . '" style="background:' . $primary . ';">';
+			$html .= '<a href="' . esc_url( $cta['url'] ) . '" style="' . $caps . 'display:inline-block;padding:18px 36px;border:1px solid ' . $primary . ';font-size:13px;font-weight:500;line-height:1.4;color:' . $btn_txt . ';text-decoration:none;background:' . $primary . ';">' . esc_html( $cta['label'] ) . '</a>';
 			$html .= '</td></tr></table>';
 		}
 
 		foreach ( $notes as $note_html ) {
-			$html .= '<p style="margin:16px 0 0;font-size:13px;line-height:1.55;color:' . $muted . ';text-align:center;">' . $note_html . '</p>';
+			$html .= '<p style="margin:18px 0 0;font-size:15px;line-height:1.55;font-style:italic;color:' . $muted . ';text-align:center;">' . $note_html . '</p>';
 		}
 		$html .= '</td></tr>';
 
 		// Pied.
-		$footer = '<strong>' . esc_html( $brand ) . '</strong>';
+		$footer = '<span style="' . $caps . 'font-size:11px;color:' . $text . ';">' . esc_html( $brand ) . '</span>';
 		if ( is_email( $o['contact_email'] ) ) {
 			$footer .= '<br><a href="mailto:' . esc_attr( $o['contact_email'] ) . '" style="color:' . $muted . ';">' . esc_html( $o['contact_email'] ) . '</a>';
 		}
@@ -207,7 +211,7 @@ class TSRP_Mailer {
 		if ( ! empty( $o['footer_text'] ) ) {
 			$footer .= '<br>' . nl2br( esc_html( $o['footer_text'] ) );
 		}
-		$html .= '<tr><td align="center" style="padding:24px 12px 0;font-family:' . $fb . ';font-size:12px;line-height:1.6;color:' . $muted . ';">' . $footer . '</td></tr>';
+		$html .= '<tr><td align="center" style="padding:28px 12px 0;font-family:' . $fb . ';font-size:14px;line-height:1.7;color:' . $muted . ';">' . $footer . '</td></tr>';
 		$html .= '</table></td></tr></table></body></html>';
 
 		// Version texte.

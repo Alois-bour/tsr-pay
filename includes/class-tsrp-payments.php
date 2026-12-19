@@ -20,6 +20,8 @@ class TSRP_Payments {
 		add_filter( 'post_updated_messages', [ __CLASS__, 'updated_messages' ] );
 		add_action( 'restrict_manage_posts', [ __CLASS__, 'filters_ui' ] );
 		add_action( 'pre_get_posts', [ __CLASS__, 'filters_query' ] );
+		add_filter( 'views_edit-' . TSRP_CPT, [ __CLASS__, 'dashboard' ] );
+		add_filter( 'admin_body_class', [ __CLASS__, 'admin_body_class' ] );
 
 		add_action( 'admin_post_tsrp_send_email', [ __CLASS__, 'action_send_email' ] );
 		add_action( 'admin_post_tsrp_sync', [ __CLASS__, 'action_sync' ] );
@@ -639,6 +641,10 @@ class TSRP_Payments {
 		return wp_nonce_url( admin_url( 'admin-post.php?action=' . $action . '&payment=' . (int) $id ), 'tsrp_action_' . (int) $id );
 	}
 
+	private static function action_button( $action, $id, $icon, $label, $class = 'button', $attrs = '' ) {
+		return '<a class="' . esc_attr( $class ) . '" href="' . esc_url( self::action_url( $action, $id ) ) . '"' . $attrs . '><span class="dashicons dashicons-' . esc_attr( $icon ) . '" aria-hidden="true"></span>' . esc_html( $label ) . '</a>';
+	}
+
 	public static function status_badge( $status ) {
 		return '<span class="tsrp-badge tsrp-badge-' . esc_attr( $status ) . '">' . esc_html( self::status_label( $status ) ) . '</span>';
 	}
@@ -652,27 +658,46 @@ class TSRP_Payments {
 			return;
 		}
 
-		echo '<p>' . self::status_badge( $d['status'] ) . self::mode_badge( $d['mode'] ) . '</p>'; // phpcs:ignore
+		echo '<div class="tsrp-summary">';
+		echo '<div class="tsrp-summary-top">' . self::status_badge( $d['status'] ) . self::mode_badge( $d['mode'] ) . '<span class="tsrp-summary-ref">' . esc_html( $d['ref'] ) . '</span></div>'; // phpcs:ignore
+		echo '<div class="tsrp-summary-amount">' . esc_html( self::format_amount( $d['amount'], $d['currency'] ) ) . '</div>';
+		$sub = self::type_label( $d['type'] );
 		if ( 'caution' === $d['type'] ) {
-			$modes = self::caution_modes();
-			echo '<p class="description">' . esc_html( isset( $modes[ $d['caution_mode'] ] ) ? $modes[ $d['caution_mode'] ] : '' ) . '</p>';
+			$labels = [ 'empreinte' => 'empreinte bancaire', 'carte' => 'carte enregistrée', 'payment' => 'paiement remboursable' ];
+			$sub   .= ' · ' . ( isset( $labels[ $d['caution_mode'] ] ) ? $labels[ $d['caution_mode'] ] : '' );
 		}
+		if ( '' !== $d['client_name'] ) {
+			$sub .= ' · ' . $d['client_name'];
+		}
+		echo '<div class="tsrp-summary-sub">' . esc_html( $sub ) . '</div>';
+		echo '</div>';
 
 		$url = TSRP_Frontend::payment_url( $d['token'] );
-		echo '<p><label for="tsrp-link"><strong>Lien de paiement</strong></label>';
-		echo '<input type="text" readonly id="tsrp-link" class="widefat code" value="' . esc_attr( $url ) . '"></p>';
-		echo '<p><button type="button" class="button tsrp-copy" data-target="#tsrp-link">Copier le lien</button> ';
-		echo '<a class="button" href="' . esc_url( $url ) . '" target="_blank" rel="noopener">Ouvrir</a></p>';
+		echo '<div class="tsrp-link"><label for="tsrp-link">Lien de paiement du client</label>';
+		echo '<div class="tsrp-link-row"><input type="text" readonly id="tsrp-link" class="code" value="' . esc_attr( $url ) . '">';
+		echo '<button type="button" class="button tsrp-copy" data-target="#tsrp-link" aria-label="Copier le lien de paiement"><span class="dashicons dashicons-admin-page" aria-hidden="true"></span>Copier</button>';
+		echo '<a class="button" href="' . esc_url( $url ) . '" target="_blank" rel="noopener" aria-label="Ouvrir la page de paiement dans un nouvel onglet"><span class="dashicons dashicons-external" aria-hidden="true"></span></a></div></div>';
+		echo '<dl class="tsrp-facts">';
 
 		if ( $d['email_sent'] ) {
-			echo '<p class="description">E-mail envoyé le ' . esc_html( mysql2date( 'j F Y à H\hi', $d['email_sent'] ) ) . '.</p>';
+			echo '<dt>E-mail envoyé</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['email_sent'] ) ) . '</dd>';
 		}
 		if ( $d['paid_at'] ) {
-			echo '<p class="description">Payé le ' . esc_html( mysql2date( 'j F Y à H\hi', $d['paid_at'] ) ) . '.</p>';
+			echo '<dt>' . ( $d['debited'] ? 'Débité le' : 'Payé le' ) . '</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['paid_at'] ) ) . '</dd>';
 		}
 		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) && $d['secured_at'] ) {
-			echo '<p class="description">' . ( 'authorized' === $d['status'] ? 'Empreinte déposée' : 'Carte enregistrée' ) . ' le ' . esc_html( mysql2date( 'j F Y à H\hi', $d['secured_at'] ) ) . '.</p>';
+			echo '<dt>' . ( 'authorized' === $d['status'] ? 'Empreinte déposée' : 'Carte enregistrée' ) . '</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['secured_at'] ) ) . '</dd>';
 		}
+		if ( $d['debited'] ) {
+			echo '<dt>Montant débité</dt><dd>' . esc_html( self::format_amount( $d['debited'], $d['currency'] ) ) . '</dd>';
+		}
+		if ( $d['released_at'] ) {
+			echo '<dt>Caution libérée</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['released_at'] ) ) . '</dd>';
+		}
+		if ( $d['refunded_at'] ) {
+			echo '<dt>Remboursé le</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['refunded_at'] ) ) . '</dd>';
+		}
+		echo '</dl>';
 		if ( 'authorized' === $d['status'] ) {
 			$exp  = self::hold_expires( $id );
 			$late = $exp && strtotime( $exp ) - time() < 2 * DAY_IN_SECONDS;
@@ -685,40 +710,31 @@ class TSRP_Payments {
 				echo '<p class="tsrp-expiry tsrp-expiry-late">' . esc_html( $what ) . ' lancé le ' . esc_html( wp_date( 'j F Y à H\\hi', (int) $op['at'] ) ) . ', sans confirmation de Stripe pour l’instant.</p>';
 			}
 		}
-		if ( $d['debited'] ) {
-			echo '<p class="description">Montant débité : ' . esc_html( self::format_amount( $d['debited'], $d['currency'] ) ) . '.</p>';
-		}
-		if ( $d['released_at'] ) {
-			echo '<p class="description">Caution libérée le ' . esc_html( mysql2date( 'j F Y à H\hi', $d['released_at'] ) ) . '.</p>';
-		}
-		if ( $d['refunded_at'] ) {
-			echo '<p class="description">Remboursé le ' . esc_html( mysql2date( 'j F Y à H\hi', $d['refunded_at'] ) ) . '.</p>';
-		}
 
-		echo '<hr><p class="tsrp-actions">';
+		echo '<div class="tsrp-actions">';
 		if ( 'pending' === $d['status'] ) {
-			echo '<a class="button" href="' . esc_url( self::action_url( 'tsrp_send_email', $id ) ) . '">' . ( $d['email_sent'] ? 'Renvoyer' : 'Envoyer' ) . ' l’e-mail au client</a>';
+			echo self::action_button( 'tsrp_send_email', $id, 'email-alt', ( $d['email_sent'] ? 'Renvoyer' : 'Envoyer' ) . ' l’e-mail au client', 'button button-primary' ); // phpcs:ignore
 		}
 		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) ) {
-			echo '<a class="button button-primary" data-prompt-amount="Montant à débiter (casse, manquants…), au maximum ' . esc_attr( self::format_amount( $d['amount'], $d['currency'] ) ) . ' :" data-max="' . esc_attr( number_format( $d['amount'] / 100, 2, ',', '' ) ) . '" href="' . esc_url( self::action_url( 'tsrp_debit', $id ) ) . '">Débiter tout ou partie</a>';
-			echo '<a class="button" data-confirm="Libérer la caution ? ' . ( 'authorized' === $d['status'] ? 'Le montant bloqué sera rendu disponible sur la carte du client.' : 'La carte du client sera retirée : plus aucun débit possible.' ) . '" href="' . esc_url( self::action_url( 'tsrp_release', $id ) ) . '">Libérer la caution</a>';
+			echo self::action_button( 'tsrp_debit', $id, 'money-alt', 'Débiter tout ou partie', 'button button-primary', ' data-prompt-amount="' . esc_attr( 'Montant à débiter (casse, manquants…), au maximum ' . self::format_amount( $d['amount'], $d['currency'] ) . ' :' ) . '" data-max="' . esc_attr( number_format( $d['amount'] / 100, 2, ',', '' ) ) . '"' ); // phpcs:ignore
+			echo self::action_button( 'tsrp_release', $id, 'unlock', 'Libérer la caution', 'button', ' data-confirm="' . esc_attr( 'Libérer la caution ? ' . ( 'authorized' === $d['status'] ? 'Le montant bloqué sera rendu disponible sur la carte du client.' : 'La carte du client sera retirée : plus aucun débit possible.' ) ) . '"' ); // phpcs:ignore
 		}
 		if ( 'processing' === $d['status'] ) {
-			echo '<a class="button button-primary" href="' . esc_url( self::action_url( 'tsrp_resolve', $id ) ) . '">Vérifier auprès de Stripe</a>';
+			echo self::action_button( 'tsrp_resolve', $id, 'update', 'Vérifier auprès de Stripe', 'button button-primary' ); // phpcs:ignore
 		}
 		if ( 'debited' === $d['status'] ) {
-			echo '<a class="button tsrp-danger" data-confirm="Rembourser au client les ' . esc_attr( self::format_amount( $d['debited'], $d['currency'] ) ) . ' débités ?" href="' . esc_url( self::action_url( 'tsrp_refund', $id ) ) . '">Rembourser le montant débité</a>';
+			echo self::action_button( 'tsrp_refund', $id, 'undo', 'Rembourser le montant débité', 'button tsrp-danger', ' data-confirm="' . esc_attr( 'Rembourser au client les ' . self::format_amount( $d['debited'], $d['currency'] ) . ' débités ?' ) . '"' ); // phpcs:ignore
 		}
 		if ( 'simulation' !== $d['mode'] && $d['session_id'] && in_array( $d['status'], [ 'pending', 'cancelled' ], true ) ) {
-			echo '<a class="button" href="' . esc_url( self::action_url( 'tsrp_sync', $id ) ) . '">Actualiser depuis Stripe</a>';
+			echo self::action_button( 'tsrp_sync', $id, 'update', 'Actualiser depuis Stripe' ); // phpcs:ignore
 		}
 		if ( 'paid' === $d['status'] ) {
-			echo '<a class="button tsrp-danger" data-confirm="Rembourser intégralement ' . esc_attr( self::format_amount( $d['amount'], $d['currency'] ) ) . ' au client ? Cette action est définitive." href="' . esc_url( self::action_url( 'tsrp_refund', $id ) ) . '">Rembourser le client</a>';
+			echo self::action_button( 'tsrp_refund', $id, 'undo', 'Rembourser le client', 'button tsrp-danger', ' data-confirm="' . esc_attr( 'Rembourser intégralement ' . self::format_amount( $d['amount'], $d['currency'] ) . ' au client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
 		}
 		if ( 'pending' === $d['status'] ) {
-			echo '<a class="button-link-delete" data-confirm="Annuler cette demande ? Le lien de paiement ne fonctionnera plus." href="' . esc_url( self::action_url( 'tsrp_cancel', $id ) ) . '">Annuler la demande</a>';
+			echo self::action_button( 'tsrp_cancel', $id, 'dismiss', 'Annuler la demande', 'button-link-delete', ' data-confirm="Annuler cette demande ? Le lien de paiement ne fonctionnera plus."' ); // phpcs:ignore
 		}
-		echo '</p>';
+		echo '</div>';
 
 		if ( $d['intent'] && 'simulation' !== $d['mode'] ) {
 			$dash = 'https://dashboard.stripe.com/' . ( 'test' === $d['mode'] ? 'test/' : '' ) . 'payments/' . rawurlencode( $d['intent'] );
@@ -913,6 +929,97 @@ class TSRP_Payments {
 				}
 				break;
 		}
+	}
+
+	public static function admin_body_class( $classes ) {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		return ( $screen && TSRP_CPT === $screen->post_type ) ? $classes . ' tsrp-screen' : $classes;
+	}
+
+	/**
+	 * Chiffres clés affichés au-dessus de la liste des demandes (mode courant uniquement).
+	 */
+	public static function dashboard_stats() {
+		$mode  = TSRP_Settings::mode();
+		$ids   = get_posts(
+			[
+				'post_type'      => TSRP_CPT,
+				'post_status'    => 'publish',
+				'posts_per_page' => -1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'meta_query'     => [
+					[
+						'key'   => '_tsrp_mode',
+						'value' => $mode,
+					],
+				],
+			]
+		);
+		$since = strtotime( '-30 days', current_time( 'timestamp' ) );
+		$stats = [
+			'pending'   => [ 0, 0 ],
+			'collected' => [ 0, 0 ],
+			'held'      => [ 0, 0 ],
+			'todo'      => 0,
+		];
+		foreach ( $ids as $id ) {
+			$d = self::data( $id );
+			switch ( $d['status'] ) {
+				case 'pending':
+					++$stats['pending'][0];
+					$stats['pending'][1] += $d['amount'];
+					break;
+				case 'paid':
+				case 'debited':
+					if ( $d['paid_at'] && strtotime( $d['paid_at'] ) >= $since ) {
+						++$stats['collected'][0];
+						$stats['collected'][1] += ( 'debited' === $d['status'] ) ? $d['debited'] : $d['amount'];
+					}
+					break;
+				case 'authorized':
+				case 'card_saved':
+					++$stats['held'][0];
+					$stats['held'][1] += $d['amount'];
+					if ( 'authorized' === $d['status'] ) {
+						$exp = self::hold_expires( $id );
+						if ( $exp && strtotime( $exp ) - current_time( 'timestamp' ) < 2 * DAY_IN_SECONDS ) {
+							++$stats['todo'];
+						}
+					}
+					break;
+				case 'processing':
+					++$stats['todo'];
+					break;
+			}
+		}
+		return $stats;
+	}
+
+	public static function dashboard( $views ) {
+		$s        = self::dashboard_stats();
+		$currency = TSRP_Settings::get( 'currency' );
+		$mode     = TSRP_Settings::mode();
+		$cards    = [
+			[ 'clock', 'En attente de paiement', self::format_amount( $s['pending'][1], $currency ), sprintf( _n( '%d demande', '%d demandes', $s['pending'][0] ), $s['pending'][0] ), 'pending' ],
+			[ 'yes-alt', 'Encaissé sur 30 jours', self::format_amount( $s['collected'][1], $currency ), sprintf( _n( '%d paiement', '%d paiements', $s['collected'][0] ), $s['collected'][0] ), 'paid' ],
+			[ 'shield', 'Cautions en cours', self::format_amount( $s['held'][1], $currency ), sprintf( _n( '%d caution', '%d cautions', $s['held'][0] ), $s['held'][0] ), 'authorized' ],
+			[ 'warning', 'À traiter', (string) $s['todo'], $s['todo'] ? 'empreinte bientôt expirée ou opération à vérifier' : 'rien d’urgent', $s['todo'] ? 'late' : 'ok' ],
+		];
+		echo '<div class="tsrp-dashboard" role="region" aria-label="Chiffres clés">';
+		foreach ( $cards as $c ) {
+			echo '<div class="tsrp-kpi tsrp-kpi-' . esc_attr( $c[4] ) . '">';
+			echo '<span class="dashicons dashicons-' . esc_attr( $c[0] ) . '" aria-hidden="true"></span>';
+			echo '<span class="tsrp-kpi-label">' . esc_html( $c[1] ) . '</span>';
+			echo '<strong class="tsrp-kpi-value">' . esc_html( $c[2] ) . '</strong>';
+			echo '<span class="tsrp-kpi-meta">' . esc_html( $c[3] ) . '</span>';
+			echo '</div>';
+		}
+		echo '</div>';
+		if ( 'live' !== $mode ) {
+			echo '<p class="tsrp-dashboard-note">' . self::mode_badge( $mode ) . ' Chiffres des demandes créées en mode ' . esc_html( strtolower( TSRP_Settings::mode_label( $mode ) ) ) . '.</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
+		}
+		return $views;
 	}
 
 	public static function row_actions( $actions, $post ) {

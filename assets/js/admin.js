@@ -67,6 +67,40 @@ jQuery(function ($) {
 		window.location.href = link.attr('href') + '&amount=' + encodeURIComponent(value);
 	});
 
+	// Onglets de la page de réglages (le dernier onglet ouvert est conservé après l’enregistrement).
+	var $tabs = $('.tsrp-tabs .nav-tab');
+	if ($tabs.length) {
+		var showTab = function (slug) {
+			if (!$tabs.filter('[data-tab="' + slug + '"]').length) {
+				slug = $tabs.first().data('tab');
+			}
+			$tabs.removeClass('nav-tab-active').removeAttr('aria-current');
+			$tabs.filter('[data-tab="' + slug + '"]').addClass('nav-tab-active').attr('aria-current', 'page');
+			$('.tsrp-box[data-tab]').each(function () {
+				$(this).toggle($(this).data('tab') === slug);
+			});
+			$('.tsrp-savebar').toggle(slug !== 'outils');
+			try {
+				window.sessionStorage.setItem('tsrpTab', slug);
+			} catch (err) {}
+		};
+		$tabs.on('click', function (e) {
+			e.preventDefault();
+			var slug = $(this).data('tab');
+			showTab(slug);
+			if (window.history && window.history.replaceState) {
+				window.history.replaceState(null, '', '#' + slug);
+			}
+		});
+		var initial = window.location.hash.replace('#', '');
+		if (!initial) {
+			try {
+				initial = window.sessionStorage.getItem('tsrpTab') || '';
+			} catch (err) {}
+		}
+		showTab(initial);
+	}
+
 	// Formulaire de demande : champs selon le type (acompte / caution).
 	var $type = $('#tsrp_type');
 	if ($type.length) {

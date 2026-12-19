@@ -1,71 +1,445 @@
-/* Paiements Stripe : administration */
+/* Paiements Stripe : administration
+ *
+ * Interface native de WordPress, avec la couleur de la marque en accent
+ * (--tsrp-accent, injectée depuis les réglages). Statuts : texte + pastille,
+ * jamais la couleur seule. Contrastes ≥ 4,5:1.
+ */
+
+.tsrp-screen {
+	--tsrp-accent: #8c6e3f;
+	--tsrp-accent-dark: #735a33;
+	--tsrp-accent-soft: #f6f2ec;
+	--tsrp-on-accent: #fff;
+	--tsrp-ink: #1d2327;
+	--tsrp-muted: #50575e;
+	--tsrp-line: #dcdcde;
+	--tsrp-line-soft: #f0f0f1;
+	--tsrp-radius: 8px;
+	--tsrp-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 1px rgba(0, 0, 0, 0.03);
+}
+
+.tsrp-screen .dashicons {
+	font-size: 16px;
+	width: 16px;
+	height: 16px;
+	vertical-align: -3px;
+}
+
+.tsrp-screen .button .dashicons {
+	margin-right: 6px;
+}
+
+.tsrp-screen .button-primary {
+	background: var(--tsrp-accent);
+	border-color: var(--tsrp-accent);
+	color: var(--tsrp-on-accent);
+}
+
+.tsrp-screen .button-primary:hover,
+.tsrp-screen .button-primary:focus {
+	background: var(--tsrp-accent-dark);
+	border-color: var(--tsrp-accent-dark);
+	color: var(--tsrp-on-accent);
+}
+
+.tsrp-screen .button:focus-visible,
+.tsrp-screen .nav-tab:focus-visible,
+.tsrp-screen a:focus-visible {
+	outline: 2px solid var(--tsrp-accent);
+	outline-offset: 2px;
+	box-shadow: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Badges de statut                                                    */
+/* ------------------------------------------------------------------ */
 
 .tsrp-badge {
-	display: inline-block;
-	padding: 2px 10px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 10px 2px 8px;
 	border-radius: 999px;
 	font-size: 12px;
 	font-weight: 600;
 	line-height: 1.7;
-	background: #e7e5e4;
-	color: #44403c;
+	white-space: nowrap;
+	background: #f0f0f1;
+	color: #3c434a;
 }
 
-.tsrp-badge-pending {
-	background: #fff3cd;
-	color: #7a5b00;
+.tsrp-badge::before {
+	content: "";
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: currentColor;
+	flex: none;
 }
 
-.tsrp-badge-paid {
-	background: #d8f3dc;
-	color: #1b5e2a;
-}
+.tsrp-badge-pending { background: #fcf3e0; color: #7a4f00; }
+.tsrp-badge-paid { background: #e5f4ea; color: #19612f; }
+.tsrp-badge-authorized,
+.tsrp-badge-card_saved { background: #e8f0fb; color: #1d4f91; }
+.tsrp-badge-processing { background: #f1eafa; color: #5b2a86; }
+.tsrp-badge-debited { background: #fbe9e7; color: #8a2b1d; }
+.tsrp-badge-released { background: #e8f5ee; color: #1f6b3a; }
+.tsrp-badge-refunded { background: #ecebfb; color: #3b3a8f; }
+.tsrp-badge-cancelled { background: #f0f0f1; color: #50575e; }
 
-.tsrp-badge-refunded {
-	background: #e0e7ff;
-	color: #2f3d8f;
-}
-
-.tsrp-badge-cancelled {
-	background: #eeeeee;
-	color: #666;
-}
-
-.tsrp-badge-test {
-	background: #ffe0b2;
-	color: #8a4b00;
+.tsrp-badge-test,
+.tsrp-badge-live {
+	margin-left: 6px;
+	padding: 1px 8px;
+	font-size: 11px;
 	letter-spacing: 0.06em;
 }
 
+.tsrp-badge-test { background: #fff1d6; color: #7a4100; }
+.tsrp-badge-live { background: #e5f4ea; color: #19612f; }
+
+.tsrp-badge-test::before,
+.tsrp-badge-live::before {
+	display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Liste des demandes : chiffres clés                                  */
+/* ------------------------------------------------------------------ */
+
+.tsrp-dashboard {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 12px;
+	margin: 16px 0 8px;
+}
+
+.tsrp-kpi {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 14px 16px 14px 18px;
+	background: #fff;
+	border: 1px solid var(--tsrp-line);
+	border-radius: var(--tsrp-radius);
+	box-shadow: var(--tsrp-shadow);
+	overflow: hidden;
+}
+
+.tsrp-kpi::before {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: 3px;
+	background: var(--tsrp-line);
+}
+
+.tsrp-kpi-pending::before { background: #d49a1f; }
+.tsrp-kpi-paid::before { background: #2f8a4c; }
+.tsrp-kpi-authorized::before { background: #2f6fc1; }
+.tsrp-kpi-late::before { background: #b32d2e; }
+.tsrp-kpi-ok::before { background: var(--tsrp-accent); }
+
+.tsrp-kpi .dashicons {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	color: #a7aaad;
+}
+
+.tsrp-kpi-label {
+	color: var(--tsrp-muted);
+	font-size: 12px;
+	font-weight: 500;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.tsrp-kpi-value {
+	color: var(--tsrp-ink);
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.35;
+	font-variant-numeric: tabular-nums;
+}
+
+.tsrp-kpi-meta {
+	color: var(--tsrp-muted);
+	font-size: 12px;
+}
+
+.tsrp-kpi-late .tsrp-kpi-value { color: #b32d2e; }
+
+.tsrp-dashboard-note {
+	margin: 0 0 8px;
+	color: var(--tsrp-muted);
+}
+
+.tsrp-dashboard-note .tsrp-badge { margin: 0 4px 0 0; }
+
+@media (max-width: 1100px) {
+	.tsrp-dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+	.tsrp-dashboard { grid-template-columns: 1fr; }
+}
+
+/* Colonnes */
+.tsrp-screen .wp-list-table .column-tsrp_ref { width: 26%; }
+.tsrp-screen .wp-list-table .column-tsrp_status { width: 190px; }
+.tsrp-screen .wp-list-table .column-tsrp_type { width: 110px; }
+.tsrp-screen .wp-list-table .column-tsrp_amount {
+	width: 120px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.tsrp-screen .wp-list-table .column-tsrp_dates { color: var(--tsrp-muted); }
+.tsrp-screen .wp-list-table td.column-tsrp_ref .description { display: block; margin-top: 2px; }
+
+/* ------------------------------------------------------------------ */
+/* Fiche d’une demande                                                 */
+/* ------------------------------------------------------------------ */
+
+.tsrp-form th { width: 190px; }
+
+.tsrp-lock {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	padding: 10px 14px;
+	border-left: 4px solid var(--tsrp-accent);
+	border-radius: 0 6px 6px 0;
+	background: var(--tsrp-accent-soft);
+}
+
+.tsrp-summary {
+	margin: -6px -12px 14px;
+	padding: 14px 12px 16px;
+	border-bottom: 1px solid var(--tsrp-line-soft);
+	background: linear-gradient(180deg, var(--tsrp-accent-soft), #fff);
+}
+
+.tsrp-summary-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+}
+
+.tsrp-summary-ref {
+	margin-left: auto;
+	color: var(--tsrp-muted);
+	font-family: Menlo, Consolas, monospace;
+	font-size: 12px;
+}
+
+.tsrp-summary-amount {
+	margin: 10px 0 2px;
+	color: var(--tsrp-ink);
+	font-size: 28px;
+	font-weight: 600;
+	line-height: 1.2;
+	font-variant-numeric: tabular-nums;
+}
+
+.tsrp-summary-sub {
+	color: var(--tsrp-muted);
+	font-size: 13px;
+}
+
+.tsrp-link label {
+	display: block;
+	margin-bottom: 4px;
+	font-weight: 600;
+}
+
+.tsrp-link-row {
+	display: flex;
+	gap: 4px;
+}
+
+.tsrp-link-row input {
+	flex: 1;
+	min-width: 0;
+	font-size: 12px;
+}
+
+.tsrp-link-row .button .dashicons:only-child { margin: 0; }
+
+.tsrp-facts {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 6px 12px;
+	margin: 14px 0 0;
+	font-size: 13px;
+}
+
+.tsrp-facts:empty { display: none; }
+
+.tsrp-facts dt { color: var(--tsrp-muted); }
+
+.tsrp-facts dd {
+	margin: 0;
+	text-align: right;
+	color: var(--tsrp-ink);
+}
+
+.tsrp-expiry {
+	margin: 14px 0 0;
+	padding: 8px 10px;
+	border-left: 4px solid #d49a1f;
+	border-radius: 0 6px 6px 0;
+	background: #fcf3e0;
+}
+
+.tsrp-expiry-late {
+	border-color: #b32d2e;
+	background: #fcf0f1;
+}
+
+.tsrp-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 16px 0 4px;
+	padding-top: 14px;
+	border-top: 1px solid var(--tsrp-line-soft);
+}
+
+.tsrp-actions .button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 36px;
+}
+
+.tsrp-actions .button-link-delete {
+	margin-top: 6px;
+	text-align: center;
+	text-decoration: none;
+}
+
+.tsrp-actions .button-link-delete .dashicons { margin-right: 4px; }
+
+.tsrp-actions .tsrp-danger {
+	border-color: #b32d2e;
+	color: #b32d2e;
+}
+
+.tsrp-actions .tsrp-danger:hover,
+.tsrp-actions .tsrp-danger:focus {
+	border-color: #8a2424;
+	background: #fcf0f1;
+	color: #8a2424;
+}
+
+/* Historique en frise */
+.tsrp-log {
+	position: relative;
+	margin: 4px 0 0;
+	padding: 0 0 0 18px;
+	list-style: none;
+}
+
+.tsrp-log::before {
+	content: "";
+	position: absolute;
+	top: 6px;
+	bottom: 6px;
+	left: 4px;
+	width: 2px;
+	background: var(--tsrp-line-soft);
+}
+
+.tsrp-log li {
+	position: relative;
+	margin: 0;
+	padding: 6px 0 10px;
+	line-height: 1.5;
+}
+
+.tsrp-log li::before {
+	content: "";
+	position: absolute;
+	top: 12px;
+	left: -18px;
+	width: 10px;
+	height: 10px;
+	border: 2px solid #fff;
+	border-radius: 50%;
+	background: #a7aaad;
+	box-shadow: 0 0 0 1px var(--tsrp-line);
+}
+
+.tsrp-log li:first-child::before { background: var(--tsrp-accent); }
+
+.tsrp-log li span {
+	display: block;
+	color: var(--tsrp-muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ */
+/* Réglages                                                            */
+/* ------------------------------------------------------------------ */
+
+.tsrp-admin .tsrp-pagehead {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.tsrp-admin .tsrp-pagehead .tsrp-badge { margin-left: 4px; }
+
+.tsrp-admin .tsrp-tabs {
+	margin: 12px 0 0;
+}
+
+.tsrp-admin .tsrp-tabs .nav-tab-active,
+.tsrp-admin .tsrp-tabs .nav-tab-active:hover {
+	border-bottom-color: #f0f0f1;
+	box-shadow: inset 0 3px 0 var(--tsrp-accent);
+}
+
+.tsrp-admin .tsrp-settings-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 900px) 300px;
+	gap: 20px;
+	align-items: start;
+}
+
+@media (max-width: 1280px) {
+	.tsrp-admin .tsrp-settings-grid { grid-template-columns: 1fr; }
+}
+
 .tsrp-admin .tsrp-banner {
-	margin: 14px 0;
+	margin: 14px 0 0;
 	padding: 12px 16px;
 	border-left: 4px solid;
-	border-radius: 3px;
+	border-radius: 0 6px 6px 0;
 	background: #fff;
+	box-shadow: var(--tsrp-shadow);
 }
 
-.tsrp-admin .tsrp-banner-test {
-	border-color: #f0a500;
-	background: #fff8e1;
-}
-
-.tsrp-admin .tsrp-banner-live {
-	border-color: #2e7d32;
-	background: #edf7ee;
-}
+.tsrp-admin .tsrp-banner-test { border-color: #d49a1f; background: #fffaf0; }
+.tsrp-admin .tsrp-banner-live { border-color: #2f8a4c; background: #f2faf4; }
 
 .tsrp-admin .tsrp-box {
-	max-width: 900px;
 	margin: 18px 0;
-	padding: 6px 22px 16px;
+	padding: 4px 24px 18px;
 	background: #fff;
-	border: 1px solid #dcdcde;
-	border-radius: 6px;
+	border: 1px solid var(--tsrp-line);
+	border-radius: var(--tsrp-radius);
+	box-shadow: var(--tsrp-shadow);
 }
 
 .tsrp-admin .tsrp-box h2 {
-	margin: 14px 0 6px;
+	margin: 18px 0 8px;
+	font-size: 15px;
 }
 
 .tsrp-admin .tsrp-pill {
@@ -73,8 +447,8 @@
 	margin-left: 8px;
 	padding: 1px 9px;
 	border-radius: 999px;
-	background: #e7f0fb;
-	color: #1d4f91;
+	background: var(--tsrp-accent-soft);
+	color: var(--tsrp-accent-dark);
 	font-size: 11px;
 	font-weight: 600;
 	vertical-align: middle;
@@ -92,87 +466,64 @@
 	align-items: center;
 }
 
-.tsrp-form th {
-	width: 190px;
+.tsrp-admin .tsrp-savebar {
+	position: sticky;
+	bottom: 0;
+	z-index: 5;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	margin: 0 0 18px;
+	padding: 12px 24px;
+	background: rgba(255, 255, 255, 0.96);
+	border: 1px solid var(--tsrp-line);
+	border-radius: var(--tsrp-radius);
+	box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.05);
 }
 
-.tsrp-lock {
-	padding: 10px 14px;
-	border-left: 4px solid #999;
-	background: #f6f7f7;
+.tsrp-admin .tsrp-checklist {
+	position: sticky;
+	top: 48px;
+	margin-top: 18px;
+	padding: 4px 18px 14px;
+	background: #fff;
+	border: 1px solid var(--tsrp-line);
+	border-radius: var(--tsrp-radius);
+	box-shadow: var(--tsrp-shadow);
 }
 
-.tsrp-actions .button,
-.tsrp-actions .button-link-delete {
-	display: block;
-	margin: 0 0 8px;
-	text-align: center;
+.tsrp-admin .tsrp-checklist h2 {
+	margin: 14px 0 10px;
+	font-size: 14px;
 }
 
-.tsrp-actions .button-link-delete {
-	margin-top: 14px;
-}
+.tsrp-admin .tsrp-checklist ul { margin: 0 0 12px; }
 
-.tsrp-actions .tsrp-danger {
-	border-color: #b32d2e;
-	color: #b32d2e;
-}
-
-.tsrp-log {
+.tsrp-admin .tsrp-checklist li {
+	display: flex;
+	gap: 10px;
 	margin: 0;
-	padding: 0;
-	list-style: none;
+	padding: 8px 0;
+	border-top: 1px solid var(--tsrp-line-soft);
 }
 
-.tsrp-log li {
-	padding: 6px 0;
-	border-bottom: 1px solid #f0f0f1;
+.tsrp-admin .tsrp-checklist li .dashicons {
+	flex: none;
+	margin-top: 1px;
+	font-size: 18px;
+	width: 18px;
+	height: 18px;
 }
 
-.tsrp-log li span {
-	display: inline-block;
-	min-width: 130px;
-	color: #787c82;
-	font-size: 12px;
-}
+.tsrp-admin .tsrp-check-ok .dashicons { color: #2f8a4c; }
+.tsrp-admin .tsrp-check-ko .dashicons { color: #b32d2e; }
+.tsrp-admin .tsrp-check-warn .dashicons { color: #b27a00; }
+.tsrp-admin .tsrp-check-info .dashicons { color: #50575e; }
 
-.column-tsrp_status {
-	width: 190px;
-}
-
-.column-tsrp_amount,
-.column-tsrp_type {
-	width: 110px;
-}
-
-.tsrp-badge-authorized,
-.tsrp-badge-card_saved {
-	background: #e6f0ff;
-	color: #1d4f91;
-}
-
-.tsrp-badge-debited {
-	background: #fde2e1;
-	color: #8a2b1d;
-}
-
-.tsrp-badge-released {
-	background: #e8f5e9;
-	color: #2e7d32;
-}
-
-.tsrp-badge-processing {
-	background: #f3e8ff;
-	color: #5b2a86;
-}
-
-.tsrp-expiry {
-	padding: 8px 10px;
-	border-left: 4px solid #f0a500;
-	background: #fff8e1;
-}
-
-.tsrp-expiry-late {
-	border-color: #b32d2e;
-	background: #fcf0f1;
+@media (prefers-reduced-motion: no-preference) {
+	.tsrp-screen .button,
+	.tsrp-screen .nav-tab {
+		transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+	}
 }

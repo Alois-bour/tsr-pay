@@ -1,4 +1,4 @@
-PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.1.0)
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.2.0)
 ================================================
 
 Demandes d'acompte et de caution payées par carte via Stripe Checkout.

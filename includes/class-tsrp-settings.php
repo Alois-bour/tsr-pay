@@ -12,6 +12,7 @@ class TSRP_Settings {
 	const OPTION = 'tsrp_options';
 
 	public static function init() {
+		add_action( 'admin_init', [ __CLASS__, 'maybe_upgrade' ], 5 );
 		add_action( 'admin_menu', [ __CLASS__, 'menu' ] );
 		add_action( 'admin_init', [ __CLASS__, 'register' ] );
 		add_action( 'admin_enqueue_scripts', [ __CLASS__, 'assets' ] );
@@ -30,6 +31,34 @@ class TSRP_Settings {
 		}
 	}
 
+	/**
+	 * 1.2.0 : nouvelle charte par défaut. Les couleurs et polices restées sur les
+	 * anciennes valeurs par défaut sont remplacées ; celles qui ont été personnalisées sont gardées.
+	 */
+	public static function maybe_upgrade() {
+		$saved = get_option( self::OPTION, false );
+		if ( ! is_array( $saved ) || version_compare( (string) get_option( 'tsrp_settings_v', '0' ), '1.2.0', '>=' ) ) {
+			return;
+		}
+		$old = [
+			'color_primary' => '#8C6E3F',
+			'color_text'    => '#3A3532',
+			'color_bg'      => '#FAF7F3',
+			'color_card'    => '#FFFFFF',
+			'color_soft'    => '#F3ECE3',
+			'font_heading'  => '',
+			'font_body'     => '',
+		];
+		$new = self::defaults();
+		foreach ( $old as $key => $value ) {
+			if ( ! isset( $saved[ $key ] ) || strtoupper( (string) $saved[ $key ] ) === strtoupper( $value ) ) {
+				$saved[ $key ] = $new[ $key ];
+			}
+		}
+		update_option( self::OPTION, $saved );
+		update_option( 'tsrp_settings_v', '1.2.0' );
+	}
+
 	public static function defaults() {
 		return [
 			'mode'             => 'simulation',
@@ -44,13 +73,15 @@ class TSRP_Settings {
 			'brand_name'       => get_bloginfo( 'name' ),
 			'logo_url'         => '',
 			'email_logo_url'   => '',
-			'color_primary'    => '#8C6E3F',
-			'color_text'       => '#3A3532',
-			'color_bg'         => '#FAF7F3',
+			'color_primary'    => '#121212',
+			'color_accent'     => '#EBE3D8',
+			'color_text'       => '#121212',
+			'color_bg'         => '#F4F5F1',
 			'color_card'       => '#FFFFFF',
-			'color_soft'       => '#F3ECE3',
-			'font_heading'     => '',
-			'font_body'        => '',
+			'color_soft'       => '#F7F3EE',
+			'font_heading'     => "'Ethic Serif', 'Cormorant Garamond'",
+			'font_body'        => "'Cormorant Garamond'",
+			'font_ui'          => 'Raleway',
 			'use_theme_layout' => 1,
 			'contact_email'    => get_option( 'admin_email' ),
 			'contact_phone'    => '',
@@ -227,6 +258,9 @@ class TSRP_Settings {
 			return;
 		}
 		wp_enqueue_style( 'tsrp-admin', TSRP_URL . 'assets/css/admin.css', [], TSRP_VERSION );
+		// Accent du back office : la couleur principale de la marque.
+		$accent = self::hex( 'color_primary' );
+		wp_add_inline_style( 'tsrp-admin', '.tsrp-screen{--tsrp-accent:' . $accent . ';--tsrp-accent-dark:' . self::shade( $accent, -18 ) . ';--tsrp-accent-soft:' . self::shade( self::hex( 'color_accent' ), 55 ) . ';--tsrp-on-accent:' . self::contrast_text( $accent ) . ';}' );
 		$deps = [ 'jquery' ];
 
 		if ( isset( $_GET['page'] ) && 'tsrp-settings' === $_GET['page'] ) { // phpcs:ignore WordPress.Security.NonceVerification
@@ -317,13 +351,13 @@ class TSRP_Settings {
 			}
 		}
 		$defaults = self::defaults();
-		foreach ( [ 'color_primary', 'color_text', 'color_bg', 'color_card', 'color_soft' ] as $key ) {
+		foreach ( [ 'color_primary', 'color_accent', 'color_text', 'color_bg', 'color_card', 'color_soft' ] as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$color       = sanitize_hex_color( trim( $input[ $key ] ) );
 				$out[ $key ] = $color ? $color : $defaults[ $key ];
 			}
 		}
-		foreach ( [ 'font_heading', 'font_body' ] as $key ) {
+		foreach ( [ 'font_heading', 'font_body', 'font_ui' ] as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$out[ $key ] = trim( preg_replace( '/[^A-Za-z0-9 ,\'"_\-]/', '', (string) $input[ $key ] ) );
 			}
@@ -469,7 +503,10 @@ class TSRP_Settings {
 		$is_test = self::is_test();
 		?>
 		<div class="wrap tsrp-admin">
-			<h1>Paiements Stripe – Réglages</h1>
+			<div class="tsrp-pagehead">
+				<h1>Réglages des paiements</h1>
+				<?php echo TSRP_Payments::mode_badge( self::mode() ) ? TSRP_Payments::mode_badge( self::mode() ) : ' <span class="tsrp-badge tsrp-badge-live">LIVE</span>'; // phpcs:ignore WordPress.Security.EscapeOutput ?>
+			</div>
 			<?php settings_errors(); ?>
 
 			<?php if ( self::is_simulation() ) : ?>
@@ -480,11 +517,28 @@ class TSRP_Settings {
 				<div class="tsrp-banner tsrp-banner-live"><strong>Mode live actif.</strong> Les paiements sont réels et les cartes sont débitées.</div>
 			<?php endif; ?>
 
-			<form method="post" action="options.php">
+			<nav class="nav-tab-wrapper tsrp-tabs" aria-label="Sections des réglages">
+				<?php
+				$tabs = [
+					'general'   => 'Général',
+					'stripe'    => 'Stripe',
+					'apparence' => 'Apparence',
+					'emails'    => 'Textes et e-mails',
+					'outils'    => 'Vérifications',
+				];
+				foreach ( $tabs as $slug => $label ) {
+					echo '<a href="#' . esc_attr( $slug ) . '" class="nav-tab" data-tab="' . esc_attr( $slug ) . '">' . esc_html( $label ) . '</a>';
+				}
+				?>
+			</nav>
+
+			<div class="tsrp-settings-grid">
+			<div class="tsrp-settings-main">
+			<form method="post" action="options.php" class="tsrp-settings-form">
 				<?php settings_fields( 'tsrp_group' ); ?>
 
-				<div class="tsrp-box">
-					<h2>1. Mode de fonctionnement</h2>
+				<div class="tsrp-box" data-tab="general">
+					<h2>Mode de fonctionnement</h2>
 					<table class="form-table" role="presentation">
 						<tr>
 							<th scope="row">Mode</th>
@@ -508,7 +562,7 @@ class TSRP_Settings {
 					</table>
 				</div>
 
-				<div class="tsrp-box">
+				<div class="tsrp-box" data-tab="general">
 					<h2>Acompte et caution</h2>
 					<table class="form-table" role="presentation">
 						<tr>
@@ -533,8 +587,8 @@ class TSRP_Settings {
 					</table>
 				</div>
 
-				<div class="tsrp-box">
-					<h2>2. Clés API Stripe</h2>
+				<div class="tsrp-box" data-tab="stripe">
+					<h2>Clés API Stripe</h2>
 					<p class="description">Inutiles en mode simulation.</p>
 					<p>Dans Stripe : <em>Développeurs → Clés API</em>. En mode test (ou dans un « bac à sable » Stripe), copiez la clé secrète qui commence par <code>sk_test_</code>. Une <strong>clé secrète restreinte</strong> (<code>rk_…</code>) avec uniquement les droits « Checkout Sessions », « PaymentIntents » et « Refunds » est encore plus sûre.</p>
 					<table class="form-table" role="presentation">
@@ -546,8 +600,8 @@ class TSRP_Settings {
 					<p class="description">Option plus sûre : définir ces clés dans <code>wp-config.php</code> (<code>TSRP_TEST_SECRET_KEY</code>, <code>TSRP_LIVE_SECRET_KEY</code>, <code>TSRP_TEST_WEBHOOK_SECRET</code>, <code>TSRP_LIVE_WEBHOOK_SECRET</code>) : elles n’apparaissent alors plus en base de données.</p>
 				</div>
 
-				<div class="tsrp-box">
-					<h2>3. Webhook Stripe <span class="tsrp-pill">recommandé</span></h2>
+				<div class="tsrp-box" data-tab="stripe">
+					<h2>Webhook Stripe <span class="tsrp-pill">recommandé</span></h2>
 					<p>Le webhook permet à Stripe de prévenir le site dès qu’un paiement est réglé (même si le client ferme la page avant le retour). Sans lui, le statut est mis à jour au retour du client sur la page de paiement, ou avec le bouton « Actualiser depuis Stripe ».</p>
 					<p>
 						<input type="text" readonly class="large-text code" id="tsrp-webhook-url" value="<?php echo esc_attr( self::webhook_url() ); ?>">
@@ -566,28 +620,30 @@ class TSRP_Settings {
 					</table>
 				</div>
 
-				<div class="tsrp-box">
-					<h2>4. Apparence (charte graphique)</h2>
+				<div class="tsrp-box" data-tab="apparence">
+					<h2>Apparence (charte graphique)</h2>
 					<p>Ces réglages s’appliquent à la page de paiement et aux e-mails envoyés aux clients.</p>
 					<table class="form-table" role="presentation">
 						<?php
 						self::row_text( 'brand_name', 'Nom de la marque' );
 						self::row_media( 'logo_url', 'Logo (page de paiement)', 'Les formats SVG, PNG ou JPG fonctionnent.' );
 						self::row_media( 'email_logo_url', 'Logo (e-mails)', 'Utilisez un <strong>PNG ou JPG</strong> : Gmail et Outlook n’affichent pas les SVG. Si vide, le nom de la marque est affiché en texte.' );
-						self::row_color( 'color_primary', 'Couleur principale', 'Boutons, montant et filets. Le texte des boutons s’adapte automatiquement pour rester lisible.' );
+						self::row_color( 'color_primary', 'Couleur des boutons', 'Boutons, montant et icônes. Le texte des boutons s’adapte automatiquement pour rester lisible.' );
+						self::row_color( 'color_accent', 'Couleur d’accent', 'Filets, pastilles et bandeau d’en-tête.' );
 						self::row_color( 'color_text', 'Couleur du texte' );
 						self::row_color( 'color_bg', 'Couleur de fond de la page' );
 						self::row_color( 'color_card', 'Couleur de la carte' );
 						self::row_color( 'color_soft', 'Couleur douce (encadrés)' );
-						self::row_text( 'font_heading', 'Police des titres', 'Laisser vide pour reprendre automatiquement la police de votre thème. Sinon, un nom de police (ex. <code>Playfair Display</code>), à condition qu’elle soit déjà chargée par le site. Dans les e-mails, une police de secours élégante est utilisée.' );
+						self::row_text( 'font_heading', 'Police des titres', 'Un ou plusieurs noms séparés par des virgules, ex. <code>\'Cormorant Garamond\'</code>, à condition qu’ils soient déjà chargés par le site (thème ou constructeur de pages). Laisser vide pour reprendre la police du thème. Dans les e-mails, une police de secours est ajoutée.' );
 						self::row_text( 'font_body', 'Police du texte', 'Idem. Laisser vide pour reprendre celle du thème.' );
+						self::row_text( 'font_ui', 'Police des libellés et boutons', 'Petites capitales espacées : boutons, étiquettes, références. Ex. <code>Raleway</code>.' );
 						self::row_check( 'use_theme_layout', 'Mise en page', 'Afficher la page de paiement dans l’en-tête et le pied de page du site (recommandé). Sinon, page autonome avec le logo.' );
 						?>
 					</table>
 				</div>
 
-				<div class="tsrp-box">
-					<h2>5. Textes et e-mails</h2>
+				<div class="tsrp-box" data-tab="emails">
+					<h2>Textes et e-mails</h2>
 					<p>Variables disponibles : <code>{client_name}</code> <code>{type}</code> <code>{Type}</code> <code>{amount}</code> <code>{label}</code> <code>{reference}</code> <code>{brand}</code></p>
 					<table class="form-table" role="presentation">
 						<?php
@@ -604,8 +660,8 @@ class TSRP_Settings {
 					</table>
 				</div>
 
-				<div class="tsrp-box">
-					<h2>6. Contact et notifications</h2>
+				<div class="tsrp-box" data-tab="emails">
+					<h2>Contact et notifications</h2>
 					<table class="form-table" role="presentation">
 						<?php
 						self::row_text( 'from_name', 'Nom de l’expéditeur', 'L’adresse d’envoi est celle configurée dans votre extension SMTP (ex. WP Mail SMTP).' );
@@ -618,10 +674,13 @@ class TSRP_Settings {
 					</table>
 				</div>
 
-				<?php submit_button( 'Enregistrer les réglages' ); ?>
+				<div class="tsrp-savebar">
+					<?php submit_button( 'Enregistrer les réglages', 'primary', 'submit', false ); ?>
+					<span class="description">Les réglages de tous les onglets sont enregistrés ensemble.</span>
+				</div>
 			</form>
 
-			<div class="tsrp-box">
+			<div class="tsrp-box" data-tab="outils">
 				<h2>Outils de vérification</h2>
 				<p>Enregistrez d’abord vos réglages, puis testez.</p>
 				<div class="tsrp-tools">
@@ -641,7 +700,39 @@ class TSRP_Settings {
 					</form>
 				</div>
 			</div>
+			</div><!-- .tsrp-settings-main -->
+			<?php self::render_checklist(); ?>
+			</div><!-- .tsrp-settings-grid -->
 		</div>
 		<?php
+	}
+
+	/**
+	 * État de la configuration (colonne de droite).
+	 */
+	private static function render_checklist() {
+		$mode  = self::mode();
+		$items = [];
+		if ( 'simulation' === $mode ) {
+			$items[] = [ 'info', 'Mode simulation', 'Aucun paiement réel. Passez en test, puis en live, une fois prêt.' ];
+		} else {
+			$items[] = [ '' !== self::secret_key( $mode ) ? 'ok' : 'ko', 'Clé secrète ' . $mode, '' !== self::secret_key( $mode ) ? 'Enregistrée.' : 'À renseigner dans l’onglet Stripe.' ];
+			$items[] = [ '' !== self::webhook_secret( $mode ) ? 'ok' : 'warn', 'Webhook ' . $mode, '' !== self::webhook_secret( $mode ) ? 'Secret enregistré.' : 'Recommandé pour enregistrer les paiements même si le client ferme la page.' ];
+		}
+		$logo    = (string) self::get( 'email_logo_url' );
+		$items[] = [ '' !== $logo ? 'ok' : 'warn', 'Logo des e-mails', '' !== $logo ? 'Défini.' : 'Le nom de la marque est affiché en texte.' ];
+		$items[] = [ is_email( self::get( 'contact_email' ) ) ? 'ok' : 'warn', 'E-mail de contact', is_email( self::get( 'contact_email' ) ) ? (string) self::get( 'contact_email' ) : 'Aucun : les clients ne peuvent pas vous répondre.' ];
+		$items[] = [ self::get( 'terms_url' ) ? 'ok' : 'info', 'Conditions générales', self::get( 'terms_url' ) ? 'Lien affiché aux clients.' : 'Optionnel.' ];
+
+		$labels = [ 'ok' => 'Fait', 'ko' => 'À faire', 'warn' => 'Conseillé', 'info' => 'Info' ];
+		$icons  = [ 'ok' => 'yes-alt', 'ko' => 'dismiss', 'warn' => 'warning', 'info' => 'info-outline' ];
+		echo '<aside class="tsrp-checklist" aria-label="État de la configuration"><h2>État de la configuration</h2><ul>';
+		foreach ( $items as $item ) {
+			echo '<li class="tsrp-check-' . esc_attr( $item[0] ) . '"><span class="dashicons dashicons-' . esc_attr( $icons[ $item[0] ] ) . '" aria-hidden="true"></span>';
+			echo '<span><strong>' . esc_html( $item[1] ) . '</strong> <span class="screen-reader-text">(' . esc_html( $labels[ $item[0] ] ) . ')</span><br><span class="description">' . esc_html( $item[2] ) . '</span></span></li>';
+		}
+		echo '</ul>';
+		echo '<p><a class="button" href="' . esc_url( admin_url( 'post-new.php?post_type=' . TSRP_CPT ) ) . '"><span class="dashicons dashicons-plus-alt2" aria-hidden="true"></span>Nouvelle demande</a></p>';
+		echo '</aside>';
 	}
 }
