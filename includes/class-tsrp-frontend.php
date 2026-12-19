@@ -192,6 +192,24 @@ class TSRP_Frontend {
 		self::$standalone = ! ( TSRP_Settings::get( 'use_theme_layout' ) && ! wp_is_block_theme() );
 		if ( ! self::$standalone ) {
 			add_filter( 'body_class', [ __CLASS__, 'body_class' ], 99 );
+			add_action( 'wp_enqueue_scripts', [ __CLASS__, 'elementor_assets' ], 20 );
+		}
+	}
+
+	/**
+	 * Elementor ne charge sa configuration (elementorFrontendConfig) que sur ses propres pages :
+	 * sans elle, les menus et widgets de l’en-tête et du pied de page plantent. On lui demande
+	 * de charger ses styles et scripts complets, une seule fois.
+	 */
+	public static function elementor_assets() {
+		if ( ! did_action( 'elementor/loaded' ) || ! class_exists( '\Elementor\Plugin' ) || did_action( 'elementor/frontend/before_enqueue_scripts' ) ) {
+			return;
+		}
+		$plugin   = \Elementor\Plugin::instance();
+		$frontend = isset( $plugin->frontend ) ? $plugin->frontend : null;
+		if ( $frontend && method_exists( $frontend, 'enqueue_styles' ) && method_exists( $frontend, 'enqueue_scripts' ) ) {
+			$frontend->enqueue_styles();
+			$frontend->enqueue_scripts();
 		}
 	}
 
