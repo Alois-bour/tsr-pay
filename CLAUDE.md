@@ -36,6 +36,7 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 - Statuts : `pending`, `paid`, `authorized`, `card_saved`, `processing`, `debited`, `released`, `refunded`, `cancelled`. Changement **uniquement** par `TSRP_Payments::transition( $id, $from, $to )` (atomique, évite les doubles traitements webhook / retour client).
 - Modes : `simulation`, `test`, `live`. Le mode d'une demande est celui de la session payée (`TSRP_Stripe::session_mode()`).
 - Sessions Checkout ouvertes : `_tsrp_sessions` (`sessions()`, `add_session()`, `expire_sessions()`). Toute modification du montant, du type ou du mode de caution ferme les sessions ouvertes.
+- Une seule session ouverte à la fois : `create_checkout_session()` ferme les précédentes, et le paiement ferme les autres. Une session `complete` non encore confirmée (SEPA) n'est jamais oubliée. Paiement reçu en trop : `_tsrp_duplicates` + e-mail à l'équipe, jamais de remboursement automatique.
 - Opérations (débit, libération, remboursement) : notées dans `_tsrp_op` avant l'appel à Stripe ; statut `processing` pendant l'opération ; `resolve_op()` termine d'après l'état réel chez Stripe. Ne jamais remettre une caution à son état précédent sans être sûr que Stripe n'a rien débité.
 
 ## Stripe

@@ -118,6 +118,11 @@ class TSRP_Frontend {
 				wp_safe_redirect( self::payment_url( $d['token'] ) );
 				exit;
 			}
+			if ( is_wp_error( $session ) && 'tsrp_running' === $session->get_error_code() ) {
+				// Déjà payé, la banque n’a pas encore confirmé : page « en cours de confirmation ».
+				wp_safe_redirect( add_query_arg( 'tsrp_return', 'success', self::payment_url( $d['token'] ) ) );
+				exit;
+			}
 			if ( is_wp_error( $session ) || empty( $session['url'] ) ) {
 				$detail = is_wp_error( $session ) ? $session->get_error_message() : 'Réponse Stripe sans adresse de paiement.';
 				TSRP_Payments::log( $id, 'Impossible d’ouvrir le paiement : ' . $detail );

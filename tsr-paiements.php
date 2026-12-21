@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Paiements Stripe – acomptes et cautions
  * Description:       Demandes de paiement (acomptes et cautions) par Stripe Checkout : mode test, page de paiement et e-mails aux couleurs du site, suivi et remboursement depuis l’administration.
- * Version:           1.3.1
+ * Version:           1.3.2
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Text Domain:       tsr-paiements
@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TSRP_VERSION', '1.3.1' );
+define( 'TSRP_VERSION', '1.3.2' );
 define( 'TSRP_FILE', __FILE__ );
 define( 'TSRP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TSRP_URL', plugin_dir_url( __FILE__ ) );

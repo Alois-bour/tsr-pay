@@ -352,18 +352,19 @@ class TSRP_Payments {
 	}
 
 	/**
-	 * Ferme les pages de paiement encore ouvertes (montant modifié, changement de mode…).
+	 * Ferme les pages de paiement encore ouvertes (nouvelle page, montant modifié, annulation…).
 	 * Une session déjà réglée est enregistrée au passage.
 	 *
-	 * @param int         $id        Demande.
-	 * @param string|null $keep_mode Garde les sessions de ce mode (null : ferme tout).
-	 * @return bool Vrai si toutes les sessions visées sont fermées.
+	 * @param int    $id      Demande.
+	 * @param bool   $running Mis à vrai si le client a déjà validé un paiement, en cours chez sa banque.
+	 * @param string $skip    Session à laisser telle quelle (celle qui vient d’être réglée).
+	 * @return bool Vrai si plus aucune session ne peut être réglée.
 	 */
-	public static function expire_sessions( $id, $keep_mode = null ) {
+	public static function expire_sessions( $id, &$running = false, $skip = '' ) {
 		$kept = [];
 		$ok   = true;
 		foreach ( self::sessions( $id ) as $sid ) {
-			if ( null !== $keep_mode && TSRP_Stripe::session_mode( $sid ) === $keep_mode ) {
+			if ( $sid === $skip ) {
 				$kept[] = $sid;
 				continue;
 			}
@@ -371,12 +372,23 @@ class TSRP_Payments {
 			if ( ! is_wp_error( $res ) ) {
 				continue;
 			}
+			if ( 'tsrp_no_key' === $res->get_error_code() && 'live' !== TSRP_Stripe::session_mode( $sid ) ) {
+				continue; // Clé de test retirée : aucun argent réel ne peut passer par cette page.
+			}
 			// Plus ouverte (payée ou expirée) ou Stripe injoignable : on relit la session.
 			$session = self::sync( $id, $sid );
-			if ( is_wp_error( $session ) || ( isset( $session['status'] ) && 'open' === $session['status'] ) ) {
+			$state   = ( ! is_wp_error( $session ) && isset( $session['status'] ) ) ? $session['status'] : '';
+			if ( is_wp_error( $session ) || 'open' === $state ) {
 				$ok     = false;
 				$kept[] = $sid;
 				self::log( $id, 'Impossible de fermer une page de paiement Stripe : ' . ( is_wp_error( $session ) ? $session->get_error_message() : $res->get_error_message() ) );
+			} elseif ( 'complete' === $state && ! self::payment_failed( $session ) ) {
+				// Réglée, ou validée par le client et en attente de la banque (SEPA) : à ne surtout pas oublier.
+				$kept[] = $sid;
+				if ( in_array( self::status( $id ), [ 'pending', 'cancelled' ], true ) ) {
+					$ok      = false;
+					$running = true;
+				}
 			}
 		}
 		update_post_meta( $id, '_tsrp_sessions', $kept );
@@ -386,6 +398,101 @@ class TSRP_Payments {
 			delete_post_meta( $id, '_tsrp_session_id' );
 		}
 		return $ok;
+	}
+
+	/** Paiement validé par le client, puis refusé par sa banque (moyen de paiement différé). */
+	private static function payment_failed( array $session ) {
+		$pi = isset( $session['payment_intent'] ) ? $session['payment_intent'] : null;
+		return is_array( $pi ) && isset( $pi['status'] ) && in_array( $pi['status'], [ 'requires_payment_method', 'canceled' ], true );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Paiements en double                                                 */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Paiements reçus en trop, encore à rembourser dans Stripe.
+	 */
+	public static function duplicates( $id ) {
+		$list = get_post_meta( $id, '_tsrp_duplicates', true );
+		return is_array( $list ) ? $list : [];
+	}
+
+	/**
+	 * Session réglée alors que la demande l’était déjà : alerte l’équipe, une seule fois.
+	 * Le remboursement reste une décision humaine.
+	 */
+	private static function note_duplicate( $id, $sid, $intent, $cents, $hold ) {
+		// Le premier traitement (webhook ou retour du client) est peut-être encore en train d’écrire
+		// quelle session a été réglée : sans cette attente, un paiement unique passerait pour un doublon.
+		for ( $try = 0; $try < 5; $try++ ) {
+			wp_cache_delete( (int) $id, 'post_meta' );
+			$paid_sid = (string) get_post_meta( $id, '_tsrp_paid_session', true );
+			$d        = self::data( $id );
+			if ( '' !== $paid_sid || '' !== $d['intent'] ) {
+				break;
+			}
+			sleep( 1 );
+		}
+		$known    = array_merge( [ $d['intent'] ], wp_list_pluck( self::debits( $d ), 'intent' ) );
+		$smode    = TSRP_Stripe::session_mode( $sid );
+		if ( '' === $intent || $sid === $paid_sid || in_array( $intent, $known, true ) || ( 'live' !== $smode && 'live' === $d['mode'] ) ) {
+			return;
+		}
+		// Clé unique en base : le webhook et le retour du client peuvent arriver en même temps.
+		if ( ! add_option( 'tsrp_dup_' . md5( $intent ), $id, '', false ) ) {
+			return;
+		}
+		$list            = self::duplicates( $id );
+		$list[ $intent ] = [
+			'cents' => (int) $cents,
+			'hold'  => (bool) $hold,
+			'mode'  => $smode,
+		];
+		update_post_meta( $id, '_tsrp_duplicates', $list );
+		$amount = self::format_amount( $cents, $d['currency'] );
+		$text   = $hold
+			? sprintf( 'Le client a déposé une deuxième empreinte de %1$s (%2$s). Annulez-la dans Stripe : rien n’a été débité, mais le montant est bloqué deux fois sur sa carte.', $amount, $intent )
+			: sprintf( 'Le client a payé %1$s une deuxième fois (%2$s). Remboursez ce deuxième paiement dans Stripe.', $amount, $intent );
+		self::log( $id, 'Paiement en double. ' . $text );
+		TSRP_Mailer::send_admin_notice( $id, 'Paiement en double', $text );
+	}
+
+	/**
+	 * Retire l’alerte quand le doublon est remboursé ou annulé dans Stripe.
+	 *
+	 * @return bool|WP_Error Vrai si ce paiement est un doublon connu.
+	 */
+	public static function check_duplicate( $id, $intent ) {
+		$list = self::duplicates( $id );
+		if ( ! isset( $list[ $intent ] ) ) {
+			return false;
+		}
+		$dup = $list[ $intent ];
+		$pi  = TSRP_Stripe::request( 'GET', 'payment_intents/' . rawurlencode( $intent ), [], $dup['mode'] );
+		if ( is_wp_error( $pi ) ) {
+			return $pi;
+		}
+		$settled = isset( $pi['status'] ) && 'canceled' === $pi['status'];
+		if ( ! $settled && ! $dup['hold'] ) {
+			$refunded = TSRP_Stripe::refunded_amount( $dup['mode'], $intent );
+			if ( is_wp_error( $refunded ) ) {
+				return $refunded;
+			}
+			$settled = $refunded >= (int) $dup['cents'];
+		}
+		if ( $settled ) {
+			unset( $list[ $intent ] );
+			update_post_meta( $id, '_tsrp_duplicates', $list );
+			self::log( $id, 'Paiement en double réglé dans Stripe (' . $intent . ').' );
+		}
+		return true;
+	}
+
+	/** Demande dont ce paiement est un doublon (0 : aucune). */
+	public static function find_id_by_duplicate( $intent ) {
+		$id = (int) get_option( 'tsrp_dup_' . md5( $intent ) );
+		return ( $id && TSRP_CPT === get_post_type( $id ) ) ? $id : 0;
 	}
 
 	/**
@@ -520,8 +627,9 @@ class TSRP_Payments {
 							'_tsrp_customer_mode'  => $smode,
 							'_tsrp_secured_at'     => $now,
 							'_tsrp_mode'           => $smode,
+							'_tsrp_paid_session'   => $sid,
 						]
-					);
+					) && self::close_others( $id, $sid );
 				}
 			}
 			return $session;
@@ -539,19 +647,33 @@ class TSRP_Payments {
 		$pi_status = is_array( $pi ) && isset( $pi['status'] ) ? $pi['status'] : '';
 
 		if ( isset( $session['payment_status'] ) && 'paid' === $session['payment_status'] ) {
-			self::mark_paid( $id, $intent, [ '_tsrp_mode' => $smode ] );
+			$done = self::mark_paid( $id, $intent, [ '_tsrp_mode' => $smode, '_tsrp_paid_session' => $sid ] );
 		} elseif ( 'requires_capture' === $pi_status ) {
-			self::complete(
+			$done = self::complete(
 				$id,
 				'authorized',
 				[
 					'_tsrp_payment_intent' => $intent,
 					'_tsrp_secured_at'     => $now,
 					'_tsrp_mode'           => $smode,
+					'_tsrp_paid_session'   => $sid,
 				]
 			);
+		} else {
+			return $session;
+		}
+		if ( $done ) {
+			self::close_others( $id, $sid );
+		} else {
+			self::note_duplicate( $id, $sid, $intent, (int) $session['amount_total'], 'requires_capture' === $pi_status );
 		}
 		return $session;
+	}
+
+	/** Demande réglée : les autres pages de paiement ouvertes (autre onglet, autre appareil) sont fermées. */
+	private static function close_others( $id, $sid ) {
+		$running = false;
+		self::expire_sessions( $id, $running, $sid );
 	}
 
 	/**
@@ -873,6 +995,11 @@ class TSRP_Payments {
 		echo '<div class="tsrp-summary-sub">' . esc_html( $sub ) . '</div>';
 		echo '</div>';
 
+		foreach ( self::duplicates( $id ) as $intent => $dup ) {
+			$link = 'https://dashboard.stripe.com/' . ( 'live' === $dup['mode'] ? '' : 'test/' ) . 'payments/' . rawurlencode( $intent );
+			echo '<p class="tsrp-expiry tsrp-expiry-late"><strong>' . ( $dup['hold'] ? 'Empreinte en double' : 'Paiement en double' ) . '</strong> : ' . esc_html( self::format_amount( $dup['cents'], $d['currency'] ) ) . ' en trop. <a href="' . esc_url( $link ) . '" target="_blank" rel="noopener">' . ( $dup['hold'] ? 'Annuler' : 'Rembourser' ) . ' dans Stripe</a></p>';
+		}
+
 		$url = TSRP_Frontend::payment_url( $d['token'] );
 		echo '<div class="tsrp-link"><label for="tsrp-link">Lien de paiement du client</label>';
 		echo '<div class="tsrp-link-row"><input type="text" readonly id="tsrp-link" class="code" value="' . esc_attr( $url ) . '">';
@@ -1124,7 +1251,7 @@ class TSRP_Payments {
 					return;
 				}
 				if ( ! $closed ) {
-					TSRP_Settings::flash( 'error', 'Modification non enregistrée : une page de paiement Stripe déjà ouverte par le client n’a pas pu être fermée. Réessayez dans un instant.' );
+					TSRP_Settings::flash( 'error', 'Modification non enregistrée : une page de paiement Stripe est encore ouverte, ou le client vient de payer et sa banque n’a pas encore confirmé. Réessayez plus tard.' );
 					return;
 				}
 				self::log( $post_id, 'Demande modifiée : les pages de paiement déjà ouvertes ont été fermées.' );
@@ -1682,7 +1809,7 @@ class TSRP_Payments {
 			self::back( $id );
 		}
 		if ( ! $closed ) {
-			TSRP_Settings::flash( 'error', 'Annulation impossible pour l’instant : une page de paiement Stripe ouverte n’a pas pu être fermée. Réessayez dans un instant.' );
+			TSRP_Settings::flash( 'error', 'Annulation impossible pour l’instant : une page de paiement Stripe est encore ouverte, ou le client vient de payer et sa banque n’a pas encore confirmé. Réessayez plus tard.' );
 			self::back( $id );
 		}
 		if ( self::transition( $id, 'pending', 'cancelled' ) ) {

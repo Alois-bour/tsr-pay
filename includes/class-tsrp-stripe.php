@@ -168,22 +168,18 @@ class TSRP_Stripe {
 	public static function create_checkout_session( $payment_id ) {
 		$mode = TSRP_Settings::mode();
 
-		// Pages ouvertes dans un autre mode (le site est passé de test à live, par ex.) : on les ferme
-		// avant de changer le mode de la demande, sinon leur paiement ne serait plus reconnu.
-		$other = false;
-		foreach ( TSRP_Payments::sessions( $payment_id ) as $sid ) {
-			if ( self::session_mode( $sid ) !== $mode ) {
-				$other = true;
-			}
+		// Une seule page de paiement ouverte à la fois : un client qui a deux onglets ne peut
+		// pas payer deux fois. Vaut aussi quand le site a changé de mode (de test à live).
+		$running = false;
+		$closed  = TSRP_Payments::expire_sessions( $payment_id, $running );
+		if ( 'pending' !== TSRP_Payments::status( $payment_id ) ) {
+			return new WP_Error( 'tsrp_not_pending', 'Cette demande a déjà été réglée.' );
 		}
-		if ( $other ) {
-			$closed = TSRP_Payments::expire_sessions( $payment_id, $mode );
-			if ( 'pending' !== TSRP_Payments::status( $payment_id ) ) {
-				return new WP_Error( 'tsrp_not_pending', 'Cette demande a déjà été réglée.' );
-			}
-			if ( ! $closed ) {
-				return new WP_Error( 'tsrp_open_session', 'Une page de paiement ouverte dans un autre mode n’a pas pu être fermée. Merci de réessayer dans un instant.' );
-			}
+		if ( $running ) {
+			return new WP_Error( 'tsrp_running', 'Un paiement est déjà en cours de confirmation par la banque.' );
+		}
+		if ( ! $closed ) {
+			return new WP_Error( 'tsrp_open_session', 'Une page de paiement déjà ouverte n’a pas pu être fermée. Merci de réessayer dans un instant.' );
 		}
 
 		$d     = TSRP_Payments::data( $payment_id );

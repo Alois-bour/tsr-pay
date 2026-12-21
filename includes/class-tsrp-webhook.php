@@ -178,9 +178,11 @@ class TSRP_Webhook {
 			return 'ignoré : demande introuvable';
 		}
 		$sid = isset( $session['id'] ) ? (string) $session['id'] : '';
-		// Seules les pages de paiement encore ouvertes pour cette demande comptent
-		// (une page fermée après une modification du montant ne peut plus être réglée).
-		if ( '' === $sid || ! in_array( $sid, TSRP_Payments::sessions( $id ), true ) ) {
+		// La page doit venir de cette demande : connue du site, ou portant son lien secret dans
+		// l’adresse de retour (deux clics simultanés peuvent faire oublier une page).
+		$token = (string) get_post_meta( $id, '_tsrp_token', true );
+		$ours  = '' !== $token && isset( $session['success_url'] ) && false !== strpos( (string) $session['success_url'], $token );
+		if ( '' === $sid || ( ! $ours && ! in_array( $sid, TSRP_Payments::sessions( $id ), true ) ) ) {
 			TSRP_Payments::log( $id, 'Événement Stripe ignoré : page de paiement inconnue ou fermée.' );
 			return 'ignoré : session inconnue';
 		}
@@ -200,6 +202,12 @@ class TSRP_Webhook {
 	 * Débit ou libération de caution resté « en cours » : on le termine d’après Stripe.
 	 */
 	private static function intent_changed( array $intent ) {
+		$pi  = isset( $intent['id'] ) ? (string) $intent['id'] : '';
+		$dup = '' !== $pi ? TSRP_Payments::find_id_by_duplicate( $pi ) : 0;
+		if ( $dup ) {
+			$res = TSRP_Payments::check_duplicate( $dup, $pi );
+			return is_wp_error( $res ) ? $res : 'ok : doublon';
+		}
 		$id = isset( $intent['metadata']['tsrp_payment_id'] ) ? absint( $intent['metadata']['tsrp_payment_id'] ) : 0;
 		if ( ! $id || TSRP_CPT !== get_post_type( $id ) || 'processing' !== TSRP_Payments::status( $id ) || ! TSRP_Payments::current_op( $id ) ) {
 			return 'ignoré';
@@ -215,6 +223,11 @@ class TSRP_Webhook {
 		$intent = isset( $charge['payment_intent'] ) ? (string) $charge['payment_intent'] : '';
 		if ( '' === $intent ) {
 			return 'ignoré';
+		}
+		$id = TSRP_Payments::find_id_by_duplicate( $intent );
+		if ( $id ) {
+			$res = TSRP_Payments::check_duplicate( $id, $intent );
+			return is_wp_error( $res ) ? $res : 'ok : doublon';
 		}
 		$id = TSRP_Payments::find_id_by_meta( '_tsrp_payment_intent', $intent );
 		if ( ! $id ) {
