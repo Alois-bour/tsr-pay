@@ -30,6 +30,7 @@ class TSRP_Payments {
 		add_action( 'admin_post_tsrp_refund', [ __CLASS__, 'action_refund' ] );
 		add_action( 'admin_post_tsrp_cancel', [ __CLASS__, 'action_cancel' ] );
 		add_action( 'admin_post_tsrp_release', [ __CLASS__, 'action_release' ] );
+		add_action( 'admin_footer', [ __CLASS__, 'money_dialog' ] );
 		add_action( 'admin_post_tsrp_debit', [ __CLASS__, 'action_debit' ] );
 		add_action( 'admin_post_tsrp_resolve', [ __CLASS__, 'action_resolve' ] );
 		add_action( 'admin_post_tsrp_remove_card', [ __CLASS__, 'action_remove_card' ] );
@@ -143,13 +144,18 @@ class TSRP_Payments {
 		];
 	}
 
+	public static function currency_symbol( $currency ) {
+		$currency = strtolower( (string) $currency );
+		$symbols  = [ 'eur' => '€', 'chf' => 'CHF', 'gbp' => '£', 'usd' => '$' ];
+		return isset( $symbols[ $currency ] ) ? $symbols[ $currency ] : strtoupper( $currency );
+	}
+
 	/**
 	 * Montant lisible : « 1 250,00 € » en français, « €1,250.00 » en anglais.
 	 */
 	public static function format_amount( $cents, $currency = 'eur', $lang = 'fr' ) {
 		$currency = strtolower( (string) $currency );
-		$symbols  = [ 'eur' => '€', 'chf' => 'CHF', 'gbp' => '£', 'usd' => '$' ];
-		$symbol   = isset( $symbols[ $currency ] ) ? $symbols[ $currency ] : strtoupper( $currency );
+		$symbol   = self::currency_symbol( $currency );
 		if ( 'en' === $lang ) {
 			return $symbol . ( 'chf' === $currency ? "\u{00A0}" : '' ) . number_format( $cents / 100, 2, '.', ',' );
 		}
@@ -988,6 +994,121 @@ class TSRP_Payments {
 		return '<a class="' . esc_attr( $class ) . '" href="' . esc_url( self::action_url( $action, $id ) ) . '"' . $attrs . '><span class="dashicons dashicons-' . esc_attr( $icon ) . '" aria-hidden="true"></span>' . esc_html( $label ) . '</a>';
 	}
 
+	/**
+	 * Bouton qui ouvre la fenêtre de débit ou de remboursement (voir money_dialog()).
+	 *
+	 * Ce n’est pas un lien : sans JavaScript, rien ne part.
+	 */
+	private static function money_button( $kind, array $d, $max ) {
+		$debit = ( 'debit' === $kind );
+		$label = $debit
+			? ( $d['debited'] ? 'Débiter à nouveau' : 'Débiter tout ou partie' )
+			: ( $d['refunded'] ? 'Rembourser à nouveau' : 'Rembourser' );
+		$data  = [
+			'kind'   => $kind,
+			'url'    => html_entity_decode( self::action_url( 'tsrp_' . $kind, $d['id'] ), ENT_QUOTES ),
+			'max'    => (int) $max,
+			'symbol' => self::currency_symbol( $d['currency'] ),
+			'who'    => $d['client_name'] . ' · ' . $d['ref'],
+			'hold'   => 'authorized' === $d['status'] ? 1 : 0,
+			'live'   => 'live' === $d['mode'] ? 1 : 0,
+		];
+		$attrs = '';
+		foreach ( $data as $key => $value ) {
+			$attrs .= ' data-' . $key . '="' . esc_attr( (string) $value ) . '"';
+		}
+		return '<button type="button" class="button tsrp-money-btn ' . ( $debit ? 'button-primary' : 'tsrp-danger' ) . '" aria-haspopup="dialog"' . $attrs . '><span class="dashicons dashicons-' . ( $debit ? 'money-alt' : 'undo' ) . '" aria-hidden="true"></span>' . esc_html( $label ) . '</button>';
+	}
+
+	/** Motifs proposés pour un débit (traduits pour le client). */
+	public static function debit_reasons() {
+		return [
+			'casse'     => 'Casse',
+			'manquant'  => 'Éléments manquants',
+			'nettoyage' => 'Nettoyage',
+			'autre'     => 'Autre',
+		];
+	}
+
+	/** Motif lisible : « Casse : 2 vases ». */
+	public static function reason_text( $reason, $lang = 'fr' ) {
+		if ( ! is_array( $reason ) ) {
+			return '';
+		}
+		$all    = self::debit_reasons();
+		$key    = isset( $reason['key'], $all[ $reason['key'] ] ) ? $reason['key'] : '';
+		$detail = isset( $reason['detail'] ) ? (string) $reason['detail'] : '';
+		if ( '' === $key || ( 'autre' === $key && '' !== $detail ) ) {
+			return $detail;
+		}
+		$label = TSRP_I18n::t( $all[ $key ], $lang );
+		return '' === $detail ? $label : $label . ( 'en' === $lang ? ': ' : ' : ' ) . $detail;
+	}
+
+	private static function reason_from_post() {
+		// phpcs:disable WordPress.Security.NonceVerification
+		$key    = isset( $_POST['reason'] ) ? sanitize_key( wp_unslash( $_POST['reason'] ) ) : '';
+		$detail = isset( $_POST['detail'] ) ? sanitize_text_field( wp_unslash( $_POST['detail'] ) ) : '';
+		// phpcs:enable
+		$detail = str_replace( '\\', '', $detail );
+		return [
+			'key'    => array_key_exists( $key, self::debit_reasons() ) ? $key : '',
+			'detail' => function_exists( 'mb_substr' ) ? mb_substr( $detail, 0, 300 ) : substr( $detail, 0, 300 ),
+		];
+	}
+
+	/**
+	 * Fenêtre de débit et de remboursement, remplie par admin.js selon le bouton cliqué.
+	 * Placée en bas de page : un formulaire ne peut pas être imbriqué dans celui de la fiche.
+	 */
+	public static function money_dialog() {
+		$screen = get_current_screen();
+		if ( ! $screen || TSRP_CPT !== $screen->post_type || 'post' !== $screen->base ) {
+			return;
+		}
+		?>
+		<dialog id="tsrp-money" class="tsrp-dialog" aria-labelledby="tsrp-money-title">
+			<form method="post" action="">
+				<h2 id="tsrp-money-title"></h2>
+				<p class="tsrp-dialog-who"></p>
+				<p class="tsrp-dialog-mode"></p>
+				<div class="tsrp-form">
+					<div class="tsrp-field">
+						<label for="tsrp-money-amount">Montant</label>
+						<div class="tsrp-dialog-amount">
+							<span class="tsrp-input-group tsrp-input-group-lg">
+								<input type="text" id="tsrp-money-amount" class="tsrp-money" inputmode="decimal" autocomplete="off" aria-describedby="tsrp-money-help">
+								<span class="tsrp-suffix"></span>
+							</span>
+							<button type="button" class="button tsrp-dialog-all"></button>
+						</div>
+						<input type="hidden" name="cents" value="">
+						<span id="tsrp-money-help" class="description" role="status"></span>
+					</div>
+					<div class="tsrp-field tsrp-dialog-reason">
+						<label for="tsrp-money-reason">Motif</label>
+						<select id="tsrp-money-reason" name="reason">
+							<option value="">Choisir un motif…</option>
+							<?php foreach ( self::debit_reasons() as $key => $label ) : ?>
+								<option value="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+					</div>
+					<div class="tsrp-field">
+						<label for="tsrp-money-detail"></label>
+						<input type="text" id="tsrp-money-detail" name="detail" maxlength="300" autocomplete="off">
+						<span class="description">Le client le lira dans son e-mail. Conservé dans l’historique.</span>
+					</div>
+				</div>
+				<div class="tsrp-dialog-actions">
+					<button type="button" class="button tsrp-dialog-close">Annuler</button>
+					<button type="submit" class="button button-primary tsrp-dialog-submit"></button>
+				</div>
+			</form>
+		</dialog>
+		<?php
+	}
+
 	public static function status_badge( $status ) {
 		return '<span class="tsrp-badge tsrp-badge-' . esc_attr( $status ) . '">' . esc_html( self::status_label( $status ) ) . '</span>';
 	}
@@ -1038,6 +1159,14 @@ class TSRP_Payments {
 		}
 		if ( $d['debited'] ) {
 			echo '<dt>Montant débité</dt><dd>' . esc_html( self::format_amount( $d['debited'], $d['currency'] ) ) . '</dd>';
+			$texts = [];
+			foreach ( self::debits( $d ) as $debit ) {
+				$texts[] = isset( $debit['reason'] ) ? self::reason_text( $debit['reason'] ) : ''; // Absent des débits d’avant la version 1.6.
+			}
+			$texts = array_filter( $texts );
+			if ( $texts ) {
+				echo '<dt>Motif</dt><dd>' . implode( '<br>', array_map( 'esc_html', $texts ) ) . '</dd>';
+			}
 		}
 		if ( $d['released_at'] ) {
 			echo '<dt>Caution libérée</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['released_at'] ) ) . '</dd>';
@@ -1087,16 +1216,12 @@ class TSRP_Payments {
 		}
 
 		echo '<div class="tsrp-actions">';
-		$cur  = $d['currency'];
-		$num  = function ( $cents ) {
-			return number_format( $cents / 100, 2, ',', '' );
-		};
 		if ( 'pending' === $d['status'] ) {
 			echo self::action_button( 'tsrp_send_email', $id, 'email-alt', ( $d['email_sent'] ? 'Renvoyer' : 'Envoyer' ) . ' l’e-mail au client', 'button button-primary' ); // phpcs:ignore
 		}
 		if ( self::can_debit_more( $d ) ) {
 			$left = $d['amount'] - $d['debited'];
-			echo self::action_button( 'tsrp_debit', $id, 'money-alt', $d['debited'] ? 'Débiter à nouveau' : 'Débiter tout ou partie', 'button button-primary', ' data-prompt-amount="' . esc_attr( 'Montant à débiter (casse, manquants…), au maximum ' . self::format_amount( $left, $cur ) . ' :' ) . '" data-max="' . esc_attr( $num( $left ) ) . '" data-confirm-amount="' . esc_attr( 'Débiter %s sur la carte du client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
+			echo self::money_button( 'debit', $d, $left ); // phpcs:ignore WordPress.Security.EscapeOutput
 		}
 		if ( in_array( $d['status'], [ 'authorized', 'card_saved' ], true ) ) {
 			echo self::action_button( 'tsrp_release', $id, 'unlock', 'Libérer la caution', 'button', ' data-confirm="' . esc_attr( 'Libérer la caution ? ' . ( 'authorized' === $d['status'] ? 'Le montant bloqué sera rendu disponible sur la carte du client.' : 'La carte du client sera retirée : plus aucun débit possible.' ) ) . '"' ); // phpcs:ignore
@@ -1115,7 +1240,7 @@ class TSRP_Payments {
 		}
 		$refundable = self::refundable( $d );
 		if ( $refundable > 0 ) {
-			echo self::action_button( 'tsrp_refund', $id, 'undo', $d['refunded'] ? 'Rembourser à nouveau' : 'Rembourser', 'button tsrp-danger', ' data-prompt-amount="' . esc_attr( 'Montant à rembourser, au maximum ' . self::format_amount( $refundable, $cur ) . ' :' ) . '" data-max="' . esc_attr( $num( $refundable ) ) . '" data-confirm-amount="' . esc_attr( 'Rembourser %s au client ? Cette action est définitive.' ) . '"' ); // phpcs:ignore
+			echo self::money_button( 'refund', $d, $refundable ); // phpcs:ignore WordPress.Security.EscapeOutput
 		}
 		if ( 'pending' === $d['status'] ) {
 			echo self::action_button( 'tsrp_cancel', $id, 'dismiss', 'Annuler la demande', 'button-link-delete', ' data-confirm="Annuler cette demande ? Le lien de paiement ne fonctionnera plus."' ); // phpcs:ignore
@@ -1633,6 +1758,19 @@ class TSRP_Payments {
 		return $id;
 	}
 
+	/**
+	 * Montant confirmé dans la fenêtre, en centimes. Uniquement en POST : ni un lien, ni un
+	 * rechargement de page ne peut débiter ou rembourser.
+	 */
+	private static function confirmed_cents( $id ) {
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? $_SERVER['REQUEST_METHOD'] : '';
+		if ( 'POST' !== $method || ! isset( $_POST['cents'] ) || ! ctype_digit( (string) $_POST['cents'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			TSRP_Settings::flash( 'error', 'Aucun montant confirmé : rien n’a été fait. Rechargez la page, puis réessayez.' );
+			self::back( $id );
+		}
+		return (int) $_POST['cents']; // phpcs:ignore WordPress.Security.NonceVerification
+	}
+
 	private static function back( $id ) {
 		wp_safe_redirect( get_edit_post_link( $id, 'url' ) );
 		exit;
@@ -1675,7 +1813,7 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Rien à rembourser sur cette demande.' );
 			self::back( $id );
 		}
-		$cents = isset( $_GET['amount'] ) ? self::parse_amount( sanitize_text_field( wp_unslash( $_GET['amount'] ) ) ) : $max;
+		$cents = self::confirmed_cents( $id );
 		if ( $cents < 1 || $cents > $max ) {
 			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,01 et ' . esc_html( self::format_amount( $max, $d['currency'] ) ) . '.' );
 			self::back( $id );
@@ -1686,7 +1824,7 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Une opération est déjà en cours sur cette demande.' );
 			self::back( $id );
 		}
-		$op      = self::start_op( $id, 'refund', $from, $cents );
+		$op      = self::start_op( $id, 'refund', $from, $cents, self::reason_from_post() );
 		$entries = self::refund_entries( $d, $from );
 		$done    = 0;
 		$error   = null;
@@ -1859,7 +1997,7 @@ class TSRP_Payments {
 	/**
 	 * Note l’opération avant d’appeler Stripe : si la requête s’interrompt, on sait quoi vérifier.
 	 */
-	private static function start_op( $id, $type, $from, $cents = 0 ) {
+	private static function start_op( $id, $type, $from, $cents = 0, array $reason = [] ) {
 		$n = (int) get_post_meta( $id, '_tsrp_op_count', true ) + 1;
 		update_post_meta( $id, '_tsrp_op_count', $n );
 		$op = [
@@ -1870,9 +2008,15 @@ class TSRP_Payments {
 			'at'     => time(),
 			'key'    => 'tsrp-' . $type . '-' . (int) $id . '-' . $n,
 			'intent' => '',
+			'reason' => $reason,
 		];
 		update_post_meta( $id, '_tsrp_op', $op );
 		return $op;
+	}
+
+	private static function reason_log( $reason ) {
+		$text = self::reason_text( $reason );
+		return '' === $text ? '' : ' Motif : ' . $text . '.';
 	}
 
 	public static function current_op( $id ) {
@@ -1893,12 +2037,14 @@ class TSRP_Payments {
 		}
 		$op       = self::current_op( $id );
 		$d        = self::data( $id );
+		$reason   = isset( $op['reason'] ) ? $op['reason'] : [];
 		$debits   = self::debits( $d );
 		$debits[] = [
 			'intent'   => sanitize_text_field( (string) $intent ),
 			'cents'    => (int) $cents,
 			'refunded' => 0,
 			'at'       => current_time( 'mysql' ),
+			'reason'   => $reason,
 		];
 		$total = array_sum( wp_list_pluck( $debits, 'cents' ) );
 		if ( $intent ) {
@@ -1909,9 +2055,9 @@ class TSRP_Payments {
 		update_post_meta( $id, '_tsrp_paid_at', current_time( 'mysql' ) );
 		delete_post_meta( $id, '_tsrp_op' );
 		$rest = ( isset( $op['from'] ) && 'authorized' === $op['from'] && $cents < $d['amount'] ) ? ' Le reste de l’empreinte est libéré.' : '';
-		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . ( count( $debits ) > 1 ? ' (total débité : ' . self::format_amount( $total, $d['currency'] ) . ')' : '' ) . '.' . $rest );
+		self::log( $id, 'Caution débitée : ' . self::format_amount( $cents, $d['currency'] ) . ( count( $debits ) > 1 ? ' (total débité : ' . self::format_amount( $total, $d['currency'] ) . ')' : '' ) . '.' . $rest . self::reason_log( $reason ) );
 		do_action( 'tsrp_payment_debited', $id, (int) $cents );
-		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents ] );
+		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents, 'reason' => $reason ] );
 		return true;
 	}
 
@@ -1979,19 +2125,21 @@ class TSRP_Payments {
 		}
 
 		$amount = self::format_amount( $diff, $d['currency'] );
+		$reason = ( $running && isset( $op['reason'] ) ) ? $op['reason'] : [];
 		if ( $full ) {
 			update_post_meta( $id, '_tsrp_refunded_at', current_time( 'mysql' ) );
-			self::log( $id, 'Paiement remboursé (dernier remboursement : ' . $amount . ').' );
+			self::log( $id, 'Paiement remboursé (dernier remboursement : ' . $amount . ').' . self::reason_log( $reason ) );
 			do_action( 'tsrp_payment_refunded', $id );
-			TSRP_Mailer::send_status_client( $id, [ 'cents' => $diff ] );
+			TSRP_Mailer::send_status_client( $id, [ 'cents' => $diff, 'reason' => $reason ] );
 		} else {
-			self::log( $id, 'Remboursement partiel : ' . $amount . ' (total remboursé : ' . self::format_amount( $total, $d['currency'] ) . ').' );
+			self::log( $id, 'Remboursement partiel : ' . $amount . ' (total remboursé : ' . self::format_amount( $total, $d['currency'] ) . ').' . self::reason_log( $reason ) );
 			do_action( 'tsrp_payment_refunded_partial', $id, $diff );
 			TSRP_Mailer::send_status_client(
 				$id,
 				[
-					'event' => 'refund_partial',
-					'cents' => $diff,
+					'event'  => 'refund_partial',
+					'cents'  => $diff,
+					'reason' => $reason,
 				]
 			);
 		}
@@ -2202,7 +2350,7 @@ class TSRP_Payments {
 		$id    = self::guard();
 		$from  = self::status( $id );
 		$d     = self::data( $id );
-		$cents = self::parse_amount( isset( $_GET['amount'] ) ? sanitize_text_field( wp_unslash( $_GET['amount'] ) ) : '' );
+		$cents = self::confirmed_cents( $id );
 
 		if ( ! self::can_debit_more( $d ) ) {
 			TSRP_Settings::flash( 'error', 'Seule une caution en cours (empreinte ou carte enregistrée) peut être débitée.' );
@@ -2213,11 +2361,16 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,50 et ' . esc_html( self::format_amount( $max, $d['currency'] ) ) . '.' );
 			self::back( $id );
 		}
+		$reason = self::reason_from_post();
+		if ( '' === $reason['key'] || ( 'autre' === $reason['key'] && '' === $reason['detail'] ) ) {
+			TSRP_Settings::flash( 'error', 'Indiquez le motif du débit : le client le recevra par e-mail.' );
+			self::back( $id );
+		}
 		if ( ! self::transition( $id, $from, 'processing' ) ) {
 			TSRP_Settings::flash( 'error', 'Une opération est déjà en cours sur cette caution.' );
 			self::back( $id );
 		}
-		$op  = self::start_op( $id, 'debit', $from, $cents );
+		$op  = self::start_op( $id, 'debit', $from, $cents, $reason );
 		$res = TSRP_Stripe::debit( $id, $from, $cents, $op['key'] );
 
 		if ( is_wp_error( $res ) ) {

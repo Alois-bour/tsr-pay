@@ -51,6 +51,7 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 ## Sécurité WordPress
 
 - Actions d'administration : `admin-post.php` + `guard()` (capacité + nonce `tsrp_action_{id}`).
+- Débit et remboursement : **POST uniquement**, montant en centimes confirmé dans la fenêtre (`money_dialog()`, `confirmed_cents()`). Jamais par un lien. Motif dans l'opération (`reason`), repris dans l'e-mail et l'historique.
 - Échapper toute sortie (`esc_html`, `esc_attr`, `esc_url`) ; assainir toute entrée (`sanitize_*`, `wp_unslash`).
 - Pas de secret en clair dans le code ; constantes `TSRP_*_SECRET_KEY` / `TSRP_*_WEBHOOK_SECRET` possibles dans `wp-config.php`.
 

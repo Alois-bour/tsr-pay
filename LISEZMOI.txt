@@ -1,4 +1,4 @@
-PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.5.0)
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.6.0)
 ================================================
 
 Demandes d'acompte et de caution payées par carte via Stripe Checkout.
@@ -39,7 +39,11 @@ conservés dans la fiche ; la date figure aussi sur le reçu et dans l'export.
 Réglages > Textes et e-mails : adresse des conditions, et case à activer ou non.
 
 REMBOURSEMENT
-Bouton "Rembourser" : montant total proposé, modifiable pour un remboursement partiel.
+Bouton "Rembourser" : une fenêtre demande le montant (total ou partiel) et un motif optionnel.
+
+DÉBIT D'UNE CAUTION
+Bouton "Débiter" : une fenêtre demande le montant et le motif (casse, manquants...).
+Le client reçoit le motif par e-mail ; il est conservé dans l'historique.
 
 LANGUE
 Chaque demande a une langue (français ou anglais) : page de paiement, e-mails, reçu et page Stripe.

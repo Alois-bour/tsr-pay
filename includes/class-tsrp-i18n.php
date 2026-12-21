@@ -115,6 +115,13 @@ class TSRP_I18n {
 			'Payer (simulation)'                              => 'Pay (simulation)',
 			'Simuler un refus de la banque'                   => 'Simulate a bank decline',
 
+			// Motifs.
+			'Motif : %s'                                      => 'Reason: %s',
+			'Casse'                                           => 'Breakage',
+			'Éléments manquants'                              => 'Missing items',
+			'Nettoyage'                                       => 'Cleaning',
+			'Autre'                                           => 'Other',
+
 			// Accord du client.
 			'J’accepte les %s.'                               => 'I accept the %s.',
 			'conditions générales'                            => 'terms and conditions',

@@ -417,7 +417,7 @@ class TSRP_Mailer {
 	 * E-mail au client à chaque étape : paiement reçu, empreinte déposée, carte enregistrée,
 	 * caution débitée ou libérée, remboursement (total ou partiel).
 	 *
-	 * @param array $ctx cents : montant du dernier débit ou remboursement ; event : refund_partial.
+	 * @param array $ctx cents : montant du dernier débit ou remboursement ; event : refund_partial ; reason : motif.
 	 */
 	public static function send_status_client( $id, array $ctx = [] ) {
 		$o = TSRP_Settings::all();
@@ -430,7 +430,7 @@ class TSRP_Mailer {
 			return false;
 		}
 		$file = in_array( $event, [ 'paid', 'debited' ], true ) ? TSRP_Receipt::write_temp( $id ) : '';
-		$mail = self::compose_status( $d, $event, isset( $ctx['cents'] ) ? (int) $ctx['cents'] : 0, '' !== $file );
+		$mail = self::compose_status( $d, $event, isset( $ctx['cents'] ) ? (int) $ctx['cents'] : 0, '' !== $file, isset( $ctx['reason'] ) ? $ctx['reason'] : [] );
 		$sent = $mail && self::deliver( $d['client_email'], $mail['subject'], $mail['parts'], $file ? [ $file ] : [] );
 		if ( $file ) {
 			wp_delete_file( $file );
@@ -442,9 +442,10 @@ class TSRP_Mailer {
 	 * @param string $event   Étape (statut de la demande, ou refund_partial).
 	 * @param int    $cents   Montant du dernier débit ou remboursement.
 	 * @param bool   $receipt Le reçu est joint : l’e-mail l’annonce.
+	 * @param array  $reason  Motif du débit ou du remboursement.
 	 * @return array|false [ subject, parts ], ou faux si cette étape n’a pas d’e-mail.
 	 */
-	private static function compose_status( array $d, $event, $cents, $receipt ) {
+	private static function compose_status( array $d, $event, $cents, $receipt, $reason = [] ) {
 		$l       = $d['lang'];
 		$tk      = self::tokens( $d );
 		$fmt     = function ( $cents ) use ( $d, $l ) {
@@ -499,6 +500,10 @@ class TSRP_Mailer {
 				break;
 			default:
 				return false;
+		}
+		$why = TSRP_Payments::reason_text( $reason, $l );
+		if ( '' !== $why ) {
+			array_splice( $paras, 1, 0, [ TSRP_I18n::f( 'Motif : %s', $l, $why ) ] );
 		}
 
 		$rows = self::base_rows( $d );
@@ -657,7 +662,7 @@ class TSRP_Mailer {
 				$mail = self::compose_status( array_merge( $d, $caution ), $key, 0, false );
 				break;
 			case 'debited':
-				$mail = self::compose_status( array_merge( $d, $caution, [ 'debited' => 12000 ] ), $key, 12000, true );
+				$mail = self::compose_status( array_merge( $d, $caution, [ 'debited' => 12000 ] ), $key, 12000, true, [ 'key' => 'casse', 'detail' => 'en' === $lang ? '2 glass vases' : '2 vases en verre' ] );
 				break;
 			case 'refund_partial':
 			case 'refunded':
