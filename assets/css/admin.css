@@ -743,3 +743,8 @@
 		transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 	}
 }
+
+/* Accord du client */
+.tsrp-consent-proof { margin: 10px 0 0; font-size: 13px; }
+.tsrp-consent-proof summary { cursor: pointer; color: var(--tsrp-muted); }
+.tsrp-consent-proof p { margin: 8px 0 0; overflow-wrap: anywhere; }

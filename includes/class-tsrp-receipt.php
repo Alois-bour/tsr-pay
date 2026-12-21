@@ -75,6 +75,9 @@ class TSRP_Receipt {
 			$t( 'Payé le' )           => TSRP_I18n::date( $d['paid_at'] ? $d['paid_at'] : $d['secured_at'], $l, true ),
 			$t( 'Moyen de paiement' ) => $t( 'Carte bancaire (Stripe)' ) . ( 'live' !== $d['mode'] ? ' – ' . TSRP_Settings::mode_label( $d['mode'] ) : '' ),
 		];
+		if ( $d['consent'] ) {
+			$rows[ $t( 'Conditions acceptées le' ) ] = TSRP_I18n::date( $d['consent']['at'], $l, true );
+		}
 		if ( $d['debited'] ) {
 			$rows[ $t( 'Montant' ) ] = $fmt( $d['amount'] );
 		}

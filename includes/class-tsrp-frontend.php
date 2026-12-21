@@ -112,7 +112,9 @@ class TSRP_Frontend {
 		// Clic sur « Payer ».
 		$is_post = isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'];
 		if ( $is_post && isset( $_POST['tsrp_pay'] ) && 'pending' === $d['status'] && self::is_payable( $d ) && ! TSRP_Payments::is_overdue( $d ) ) { // phpcs:ignore
-			$session = TSRP_Stripe::create_checkout_session( $id );
+			$session = self::consent_missing()
+				? new WP_Error( 'tsrp_consent', TSRP_I18n::t( 'Merci de cocher la case d’acceptation des conditions pour continuer.', $l ) )
+				: TSRP_Stripe::create_checkout_session( $id );
 			if ( is_wp_error( $session ) && 'tsrp_not_pending' === $session->get_error_code() ) {
 				// Réglée entre-temps sur une autre page : on affiche le nouveau statut.
 				wp_safe_redirect( self::payment_url( $d['token'] ) );
@@ -123,7 +125,9 @@ class TSRP_Frontend {
 				wp_safe_redirect( add_query_arg( 'tsrp_return', 'success', self::payment_url( $d['token'] ) ) );
 				exit;
 			}
-			if ( is_wp_error( $session ) || empty( $session['url'] ) ) {
+			if ( is_wp_error( $session ) && 'tsrp_consent' === $session->get_error_code() ) {
+				$error = $session->get_error_message();
+			} elseif ( is_wp_error( $session ) || empty( $session['url'] ) ) {
 				$detail = is_wp_error( $session ) ? $session->get_error_message() : 'Réponse Stripe sans adresse de paiement.';
 				TSRP_Payments::log( $id, 'Impossible d’ouvrir le paiement : ' . $detail );
 				if ( TSRP_Settings::is_test() || current_user_can( 'manage_options' ) ) {
@@ -132,6 +136,9 @@ class TSRP_Frontend {
 					$error = TSRP_I18n::t( 'Le paiement est momentanément indisponible. Merci de réessayer dans un instant ou de nous contacter.', $l );
 				}
 			} else {
+				if ( TSRP_Settings::get( 'consent' ) ) {
+					TSRP_Payments::record_consent( $id, wp_strip_all_tags( self::consent_html( $d ) ), (string) TSRP_Settings::get( 'terms_url' ) );
+				}
 				wp_redirect( $session['url'] ); // phpcs:ignore WordPress.Security.SafeRedirect
 				exit;
 			}
@@ -326,6 +333,34 @@ class TSRP_Frontend {
 		return $html;
 	}
 
+	private static function consent_missing() {
+		return TSRP_Settings::get( 'consent' ) && empty( $_POST['tsrp_accept'] ); // phpcs:ignore WordPress.Security.NonceVerification
+	}
+
+	/**
+	 * Phrase acceptée par le client (HTML échappé), dans sa langue. Le même texte, sans
+	 * balises, est conservé avec la date.
+	 */
+	private static function consent_html( array $d ) {
+		$l     = $d['lang'];
+		$url   = (string) TSRP_Settings::get( 'terms_url' );
+		$terms = $url
+			? '<a href="' . esc_url( $url ) . '" target="_blank" rel="noopener">' . esc_html( TSRP_I18n::t( 'conditions générales', $l ) ) . '</a>'
+			: esc_html( TSRP_I18n::t( 'conditions de ma prestation (devis ou contrat)', $l ) );
+		$html  = sprintf( esc_html( TSRP_I18n::t( 'J’accepte les %s.', $l ) ), $terms );
+		if ( 'caution' === $d['type'] && in_array( $d['caution_mode'], [ 'empreinte', 'carte' ], true ) ) {
+			$html .= ' ' . esc_html(
+				TSRP_I18n::f(
+					'J’autorise %1$s à débiter la casse ou les éléments manquants constatés après la prestation, dans la limite de %2$s.',
+					$l,
+					TSRP_Settings::get( 'brand_name' ),
+					TSRP_Payments::format_amount( $d['amount'], $d['currency'], $l )
+				)
+			);
+		}
+		return $html;
+	}
+
 	private static function row( $label, $value ) {
 		if ( '' === (string) $value ) {
 			return '';
@@ -513,6 +548,10 @@ class TSRP_Frontend {
 				echo $table; // phpcs:ignore WordPress.Security.EscapeOutput
 				echo '<form method="post" action="">';
 				echo '<input type="hidden" name="tsrp_pay" value="1">';
+				if ( TSRP_Settings::get( 'consent' ) ) {
+					// Jamais cochée d’avance : l’accord doit venir du client.
+					echo '<label class="tsrp-consent"><input type="checkbox" name="tsrp_accept" value="1" required><span>' . self::consent_html( $d ) . '</span></label>'; // phpcs:ignore WordPress.Security.EscapeOutput
+				}
 				$label = ( 'payment' === $cmode ) ? TSRP_I18n::f( 'Payer %s en toute sécurité', $l, $amount ) : TSRP_Mailer::cta_label( 'caution', $cmode, $amount, $l );
 				echo '<button type="submit" class="tsrp-btn">' . esc_html( $label ) . '</button>';
 				echo '</form>';

@@ -20,6 +20,7 @@ Plugin WordPress pour demander aux clients un **acompte** ou une **caution**, pa
 - **Remboursement total ou partiel**, y compris ceux faits depuis le tableau de bord Stripe.
 - **Relances automatiques** du client (J+3 et J+7 par défaut) et **date limite** de paiement ; **avertissement** 2 jours avant l'expiration d'une empreinte ; vérification automatique des opérations restées en cours (tâche WP-Cron horaire).
 - **Reçu PDF** joint à l'e-mail de confirmation et téléchargeable depuis la page client et l'administration.
+- **Accord du client** : case « J'accepte les conditions » obligatoire avant de payer ; date et texte accepté conservés (fiche, reçu, export).
 - **Export CSV** comptable sur une période.
 - **Moyens de paiement** : ceux activés dans votre tableau de bord Stripe (carte, Apple Pay, Google Pay, SEPA…) pour les acomptes et soldes ; carte pour les cautions.
 - **E-mails** à chaque étape (demande, paiement reçu, empreinte, carte enregistrée, débit, libération, remboursement) et notification pour l'équipe. Envoi par `wp_mail` (donc par l'extension SMTP du site).

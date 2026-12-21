@@ -115,6 +115,14 @@ class TSRP_I18n {
 			'Payer (simulation)'                              => 'Pay (simulation)',
 			'Simuler un refus de la banque'                   => 'Simulate a bank decline',
 
+			// Accord du client.
+			'J’accepte les %s.'                               => 'I accept the %s.',
+			'conditions générales'                            => 'terms and conditions',
+			'conditions de ma prestation (devis ou contrat)'  => 'terms of my service (quote or contract)',
+			'J’autorise %1$s à débiter la casse ou les éléments manquants constatés après la prestation, dans la limite de %2$s.' => 'I authorise %1$s to charge any breakage or missing items found after the service, up to %2$s.',
+			'Merci de cocher la case d’acceptation des conditions pour continuer.' => 'Please tick the box to accept the terms before continuing.',
+			'Conditions acceptées le'                         => 'Terms accepted on',
+
 			// Cautions.
 			'Empreinte bancaire : le montant de %s est bloqué sur votre carte, mais pas débité. Il est libéré après la prestation, sauf casse ou éléments manquants.' => 'Card authorisation: the amount of %s is held on your card but not charged. It is released after the service, unless there is breakage or missing items.',
 			'Votre carte est simplement enregistrée : rien n’est débité ni bloqué. Seuls la casse ou les éléments manquants constatés pourront l’être, dans la limite de %s.' => 'Your card is simply saved: nothing is charged or held. Only breakage or missing items found may be charged, up to %s.',

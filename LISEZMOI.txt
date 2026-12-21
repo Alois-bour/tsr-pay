@@ -1,4 +1,4 @@
-PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.3.2)
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.4.0)
 ================================================
 
 Demandes d'acompte et de caution payées par carte via Stripe Checkout.
@@ -31,6 +31,11 @@ RELANCES, DATE LIMITE, EMPREINTES
 - Date limite de paiement (optionnelle) : ensuite, le lien ne permet plus de payer.
 - Vous êtes prévenu par e-mail 2 jours avant l'expiration d'une empreinte bancaire.
 - Ces tâches tournent toutes les heures (WP-Cron, déclenché par les visites du site).
+
+ACCORD DU CLIENT
+Avant de payer, le client coche "J'accepte les conditions". La date et le texte accepté sont
+conservés dans la fiche ; la date figure aussi sur le reçu et dans l'export.
+Réglages > Textes et e-mails : adresse des conditions, et case à activer ou non.
 
 REMBOURSEMENT
 Bouton "Rembourser" : montant total proposé, modifiable pour un remboursement partiel.

@@ -32,6 +32,7 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 - Montants en **centimes** (int). Saisie via `TSRP_Payments::parse_amount()` (même logique dans `admin.js`).
 - Types : `acompte`, `solde`, `caution`. Dossier : `_tsrp_dossier` (id de la demande d'origine) ; `dossier_ids()`, `dossier_paid()`, `dossier_total()`.
 - Remboursements : `_tsrp_refunded_amount` (cumul) ; cautions débitées en plusieurs fois : `_tsrp_debits` (un élément par débit, avec sa part remboursée).
+- Accord du client : `_tsrp_consent` (`at`, `text`, `url`), écrit par `record_consent()` au départ vers Stripe. Conserver le texte exact affiché ; la case n'est jamais cochée d'avance.
 - Langue du client : `_tsrp_lang` (`fr`|`en`). Tout texte vu par le client passe par `TSRP_I18n` ; toute nouvelle phrase française doit avoir sa traduction dans `TSRP_I18n::en()`.
 - Statuts : `pending`, `paid`, `authorized`, `card_saved`, `processing`, `debited`, `released`, `refunded`, `cancelled`. Changement **uniquement** par `TSRP_Payments::transition( $id, $from, $to )` (atomique, évite les doubles traitements webhook / retour client).
 - Modes : `simulation`, `test`, `live`. Le mode d'une demande est celui de la session payée (`TSRP_Stripe::session_mode()`).

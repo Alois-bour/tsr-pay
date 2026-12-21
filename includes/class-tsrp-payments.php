@@ -139,6 +139,7 @@ class TSRP_Payments {
 			'refunded'     => (int) $m( 'refunded_amount', 0 ),
 			'debits'       => is_array( get_post_meta( $id, '_tsrp_debits', true ) ) ? get_post_meta( $id, '_tsrp_debits', true ) : [],
 			'card_removed' => (bool) $m( 'card_removed', false ),
+			'consent'      => is_array( $m( 'consent' ) ) ? $m( 'consent' ) : [], // at, text, url.
 		];
 	}
 
@@ -226,6 +227,25 @@ class TSRP_Payments {
 			]
 		);
 		return $ids ? (int) $ids[0] : 0;
+	}
+
+	/**
+	 * Accord du client, enregistré quand il part payer. Une seule page de paiement étant
+	 * ouverte à la fois, le dernier accord est celui du paiement.
+	 */
+	public static function record_consent( $id, $text, $url ) {
+		update_post_meta(
+			$id,
+			'_tsrp_consent',
+			wp_slash(
+				[
+					'at'   => current_time( 'mysql' ),
+					'text' => html_entity_decode( $text, ENT_QUOTES, 'UTF-8' ),
+					'url'  => esc_url_raw( $url ),
+				]
+			)
+		);
+		self::log( $id, 'Conditions acceptées par le client.' );
 	}
 
 	/** Caution débitée en plusieurs fois : retrouve la demande par l’un de ses paiements. */
@@ -1038,7 +1058,17 @@ class TSRP_Payments {
 		if ( 'en' === $d['lang'] ) {
 			echo '<dt>Langue</dt><dd>Anglais</dd>';
 		}
+		if ( $d['consent'] ) {
+			echo '<dt>Conditions acceptées</dt><dd>' . esc_html( mysql2date( 'j F Y à H\hi', $d['consent']['at'] ) ) . '</dd>';
+		}
 		echo '</dl>';
+		if ( $d['consent'] ) {
+			echo '<details class="tsrp-consent-proof"><summary>Voir le texte accepté</summary><p>« ' . esc_html( $d['consent']['text'] ) . ' »</p>';
+			if ( $d['consent']['url'] ) {
+				echo '<p><a href="' . esc_url( $d['consent']['url'] ) . '" target="_blank" rel="noopener">' . esc_html( $d['consent']['url'] ) . '</a></p>';
+			}
+			echo '</details>';
+		}
 		if ( 'authorized' === $d['status'] ) {
 			$exp  = self::hold_expires( $id );
 			$late = $exp && strtotime( $exp ) - time() < 2 * DAY_IN_SECONDS;
@@ -1511,7 +1541,7 @@ class TSRP_Payments {
 		$num = function ( $cents ) {
 			return number_format( $cents / 100, 2, ',', '' );
 		};
-		fputcsv( $out, [ 'Référence', 'Dossier', 'Date de la demande', 'Client', 'E-mail', 'Type', 'Prestation', 'Devise', 'Montant demandé', 'Statut', 'Mode', 'Payé / débité le', 'Montant encaissé', 'Montant remboursé', 'Paiement Stripe' ], ';' );
+		fputcsv( $out, [ 'Référence', 'Dossier', 'Date de la demande', 'Client', 'E-mail', 'Type', 'Prestation', 'Devise', 'Montant demandé', 'Statut', 'Mode', 'Payé / débité le', 'Montant encaissé', 'Montant remboursé', 'Paiement Stripe', 'Conditions acceptées le' ], ';' );
 		foreach ( get_posts( $args ) as $id ) {
 			$d         = self::data( $id );
 			$collected = 0;
@@ -1538,6 +1568,7 @@ class TSRP_Payments {
 					$num( $collected ),
 					$num( 'refunded' === $d['status'] && ! $d['refunded'] ? $collected : $d['refunded'] ),
 					$d['intent'],
+					$d['consent'] ? mysql2date( 'd/m/Y H:i', $d['consent']['at'] ) : '',
 				],
 				';'
 			);

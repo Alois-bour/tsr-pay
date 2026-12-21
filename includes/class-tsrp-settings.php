@@ -112,6 +112,7 @@ class TSRP_Settings {
 			'note_caution_en'    => 'This security deposit will be returned under the conditions set out in your quote or contract.',
 			'terms_label_en'     => 'Terms and conditions',
 			'terms_url'        => '',
+			'consent'          => 1,
 			'terms_label'      => 'Conditions générales de vente',
 			'footer_text'      => '',
 		];
@@ -386,7 +387,7 @@ class TSRP_Settings {
 				$out[ $key ] = trim( preg_replace( '/[^A-Za-z0-9 ,\'"_\-]/', '', (string) $input[ $key ] ) );
 			}
 		}
-		foreach ( [ 'use_theme_layout', 'notify_on_paid', 'email_on_refund', 'hold_warning' ] as $key ) {
+		foreach ( [ 'use_theme_layout', 'notify_on_paid', 'email_on_refund', 'hold_warning', 'consent' ] as $key ) {
 			$out[ $key ] = empty( $input[ $key ] ) ? 0 : 1;
 		}
 
@@ -698,7 +699,8 @@ class TSRP_Settings {
 						self::row_textarea( 'intro_solde', 'Texte d’introduction – solde', '', 4 );
 						self::row_textarea( 'note_solde', 'Mention sous le montant – solde', '', 2 );
 						self::row_text( 'terms_label', 'Libellé du lien des conditions' );
-						self::row_text( 'terms_url', 'Adresse des conditions générales', 'Optionnel : un lien est ajouté sur la page de paiement et dans les e-mails.', 'url' );
+						self::row_text( 'terms_url', 'Adresse des conditions générales', 'Recommandé : un lien est ajouté sur la page de paiement, dans les e-mails et dans la case d’acceptation.', 'url' );
+						self::row_check( 'consent', 'Accord du client', 'Demander au client de cocher « J’accepte les conditions » avant de payer. La date et le texte accepté sont conservés dans la demande.' );
 						self::row_textarea( 'footer_text', 'Texte de pied d’e-mail', 'Optionnel (adresse, mentions…).', 2 );
 						?>
 					</table>
@@ -781,7 +783,7 @@ class TSRP_Settings {
 		$logo    = (string) self::get( 'email_logo_url' );
 		$items[] = [ '' !== $logo ? 'ok' : 'warn', 'Logo des e-mails', '' !== $logo ? 'Défini.' : 'Le nom de la marque est affiché en texte.' ];
 		$items[] = [ is_email( self::get( 'contact_email' ) ) ? 'ok' : 'warn', 'E-mail de contact', is_email( self::get( 'contact_email' ) ) ? (string) self::get( 'contact_email' ) : 'Aucun : les clients ne peuvent pas vous répondre.' ];
-		$items[] = [ self::get( 'terms_url' ) ? 'ok' : 'info', 'Conditions générales', self::get( 'terms_url' ) ? 'Lien affiché aux clients.' : 'Optionnel.' ];
+		$items[] = [ self::get( 'terms_url' ) ? 'ok' : 'warn', 'Conditions générales', self::get( 'terms_url' ) ? 'Lien affiché aux clients.' : 'Ajoutez leur adresse (onglet Textes et e-mails) : le client doit pouvoir lire ce qu’il accepte.' ];
 
 		$labels = [ 'ok' => 'Fait', 'ko' => 'À faire', 'warn' => 'Conseillé', 'info' => 'Info' ];
 		$icons  = [ 'ok' => 'yes-alt', 'ko' => 'dismiss', 'warn' => 'warning', 'info' => 'info-outline' ];
