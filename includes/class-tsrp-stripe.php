@@ -77,6 +77,47 @@ class TSRP_Stripe {
 		return $data;
 	}
 
+	/**
+	 * Vrai si Stripe a clairement refusé (rien n’a eu lieu). Sans réponse, ou avec une
+	 * erreur de son côté, l’opération a pu avoir lieu : il faut vérifier.
+	 */
+	public static function is_refusal( WP_Error $error ) {
+		if ( in_array( $error->get_error_code(), [ 'tsrp_no_key', 'tsrp_no_pi', 'tsrp_no_pm' ], true ) ) {
+			return true; // Aucune requête n’est partie.
+		}
+		$data = (array) $error->get_error_data();
+		$http = isset( $data['status'] ) ? (int) $data['status'] : 0;
+		return 'tsrp_stripe' === $error->get_error_code() && $http >= 400 && $http < 500 && 409 !== $http;
+	}
+
+	/**
+	 * Total remboursé sur un paiement, d’après Stripe.
+	 *
+	 * @param bool $settled_only Ignore les lignes sans mouvement d’argent (part non débitée d’une empreinte).
+	 * @return int|WP_Error Centimes.
+	 */
+	public static function refunded_amount( $mode, $intent, $settled_only = false ) {
+		if ( '' === $intent ) {
+			return new WP_Error( 'tsrp_no_pi', 'Aucun paiement Stripe n’est associé à cette demande.' );
+		}
+		$list = self::request( 'GET', 'refunds', [ 'payment_intent' => $intent, 'limit' => 100 ], $mode );
+		if ( is_wp_error( $list ) ) {
+			return $list;
+		}
+		if ( ! isset( $list['data'] ) || ! is_array( $list['data'] ) ) {
+			return new WP_Error( 'tsrp_http', 'Réponse inattendue de Stripe.' );
+		}
+		$sum = 0;
+		foreach ( $list['data'] as $refund ) {
+			$status = isset( $refund['status'] ) ? $refund['status'] : '';
+			if ( in_array( $status, [ 'failed', 'canceled' ], true ) || ( $settled_only && empty( $refund['balance_transaction'] ) ) ) {
+				continue;
+			}
+			$sum += (int) $refund['amount'];
+		}
+		return $sum;
+	}
+
 	private static function build_query( array $params ) {
 		array_walk_recursive(
 			$params,

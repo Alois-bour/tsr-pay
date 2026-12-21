@@ -25,9 +25,19 @@
 	vertical-align: -3px;
 }
 
-.tsrp-screen .button .dashicons {
-	margin-right: 6px;
+.tsrp-screen .button:has(> .dashicons) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
+
+.tsrp-screen .button .dashicons {
+	flex: none;
+	margin: 0 6px 0 0;
+	line-height: 1;
+}
+
+.tsrp-admin .form-table .small-text { width: 120px; }
 
 .tsrp-screen .button-primary {
 	background: var(--tsrp-accent);
@@ -462,16 +472,18 @@
 
 .tsrp-link-row {
 	display: flex;
-	gap: 4px;
+	flex-wrap: wrap;
+	gap: 6px;
 }
 
 .tsrp-link-row input {
-	flex: 1;
+	flex: 1 0 100%;
 	min-width: 0;
 	font-size: 12px;
 }
 
-.tsrp-link-row .button .dashicons:only-child { margin: 0; }
+.tsrp-link-row .tsrp-copy { flex: 1; }
+.tsrp-screen .tsrp-link-row .button .dashicons:only-child { margin: 0; }
 
 .tsrp-facts {
 	display: grid;
@@ -513,7 +525,7 @@
 	border-top: 1px solid var(--tsrp-line-soft);
 }
 
-.tsrp-actions .button {
+.tsrp-screen .tsrp-actions .button {
 	display: flex;
 	align-items: center;
 	justify-content: center;

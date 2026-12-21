@@ -443,17 +443,6 @@ class TSRP_Payments {
 		return self::complete( $id, 'paid', $meta );
 	}
 
-	public static function mark_refunded( $id, $cents = 0 ) {
-		if ( ! self::transition( $id, 'paid', 'refunded' ) && ! self::transition( $id, 'debited', 'refunded' ) ) {
-			return false;
-		}
-		update_post_meta( $id, '_tsrp_refunded_at', current_time( 'mysql' ) );
-		self::log( $id, 'Paiement remboursé' . ( $cents ? ' (dernier remboursement : ' . self::format_amount( $cents, self::data( $id )['currency'] ) . ')' : '' ) . '.' );
-		do_action( 'tsrp_payment_refunded', $id );
-		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents ] );
-		return true;
-	}
-
 	/**
 	 * Débits d’une caution (un par débit ; ancien format : un seul débit sans liste).
 	 */
@@ -677,7 +666,7 @@ class TSRP_Payments {
 				'query_var'           => false,
 				'menu_icon'           => 'dashicons-money-alt',
 				'menu_position'       => 56,
-				'supports'            => [],
+				'supports'            => false, // Un tableau vide ajouterait le titre et l’éditeur de texte.
 				'capability_type'     => 'post',
 				'map_meta_cap'        => true,
 				'capabilities'        => [
@@ -931,7 +920,11 @@ class TSRP_Payments {
 		if ( 'processing' === $d['status'] ) {
 			$op = self::current_op( $id );
 			if ( $op ) {
-				$what = ( 'debit' === $op['type'] ) ? 'Débit de ' . self::format_amount( $op['cents'], $d['currency'] ) : 'Libération de la caution';
+				$whats = [
+					'debit'  => 'Débit de ' . self::format_amount( $op['cents'], $d['currency'] ),
+					'refund' => 'Remboursement de ' . self::format_amount( $op['cents'], $d['currency'] ),
+				];
+				$what  = isset( $whats[ $op['type'] ] ) ? $whats[ $op['type'] ] : 'Libération de la caution';
 				echo '<p class="tsrp-expiry tsrp-expiry-late">' . esc_html( $what ) . ' lancé le ' . esc_html( wp_date( 'j F Y à H\\hi', (int) $op['at'] ) ) . ', sans confirmation de Stripe pour l’instant.</p>';
 			}
 		}
@@ -1529,23 +1522,16 @@ class TSRP_Payments {
 			TSRP_Settings::flash( 'error', 'Montant invalide : il doit être compris entre 0,01 et ' . esc_html( self::format_amount( $max, $d['currency'] ) ) . '.' );
 			self::back( $id );
 		}
-		// Verrou contre le double clic.
-		$lock = 'tsrp_refund_lock_' . $id;
-		if ( ! add_option( $lock, time(), '', 'no' ) ) {
-			if ( time() - (int) get_option( $lock ) < 120 ) {
-				TSRP_Settings::flash( 'error', 'Un remboursement est déjà en cours sur cette demande.' );
-				self::back( $id );
-			}
-			update_option( $lock, time(), false );
+		// Verrou : double clic, webhook ou autre opération en même temps.
+		$from = $d['status'];
+		if ( ! self::transition( $id, $from, 'processing' ) ) {
+			TSRP_Settings::flash( 'error', 'Une opération est déjà en cours sur cette demande.' );
+			self::back( $id );
 		}
-
-		$n = (int) get_post_meta( $id, '_tsrp_op_count', true ) + 1;
-		update_post_meta( $id, '_tsrp_op_count', $n );
-		$key     = 'tsrp-refund-' . $id . '-' . $n;
+		$op      = self::start_op( $id, 'refund', $from, $cents );
+		$entries = self::refund_entries( $d, $from );
 		$done    = 0;
 		$error   = null;
-		$debited = ( 'debited' === $d['status'] );
-		$entries = $debited ? self::debits( $d ) : [ [ 'intent' => $d['intent'], 'cents' => $d['amount'], 'refunded' => $d['refunded'] ] ];
 
 		for ( $i = count( $entries ) - 1; $i >= 0 && $done < $cents; $i-- ) {
 			$left = (int) $entries[ $i ]['cents'] - (int) $entries[ $i ]['refunded'];
@@ -1553,7 +1539,7 @@ class TSRP_Payments {
 				continue;
 			}
 			$part = min( $left, $cents - $done );
-			$res  = TSRP_Stripe::refund_intent( $id, (string) $entries[ $i ]['intent'], $part, $key . '-' . $i );
+			$res  = TSRP_Stripe::refund_intent( $id, (string) $entries[ $i ]['intent'], $part, $op['key'] . '-' . $i );
 			if ( is_wp_error( $res ) ) {
 				$error = $res;
 				break;
@@ -1564,32 +1550,23 @@ class TSRP_Payments {
 				update_post_meta( $id, '_tsrp_refund_id', sanitize_text_field( $res['id'] ) );
 			}
 		}
-		if ( $debited && $done ) {
-			update_post_meta( $id, '_tsrp_debits', $entries );
+
+		if ( $error && ! TSRP_Stripe::is_refusal( $error ) ) {
+			// Pas de réponse : le remboursement a peut-être eu lieu. La demande reste verrouillée le temps de vérifier.
+			self::log( $id, 'Remboursement de ' . self::format_amount( $cents, $d['currency'] ) . ' sans réponse de Stripe : ' . $error->get_error_message() );
+			self::flash_resolved( self::resolve_op( $id ) );
+			self::back( $id );
 		}
 
 		if ( $done ) {
-			// Le webhook a pu enregistrer ce remboursement entre-temps : on ne l’ajoute pas deux fois.
-			$total = max( (int) get_post_meta( $id, '_tsrp_refunded_amount', true ), $d['refunded'] + $done );
-			update_post_meta( $id, '_tsrp_refunded_amount', $total );
-			if ( $total >= ( $debited ? $d['debited'] : $d['amount'] ) ) {
-				self::mark_refunded( $id, $done );
-			} else {
-				self::log( $id, 'Remboursement partiel : ' . self::format_amount( $done, $d['currency'] ) . ' (total remboursé : ' . self::format_amount( $total, $d['currency'] ) . ').' );
-				do_action( 'tsrp_payment_refunded_partial', $id, $done );
-				TSRP_Mailer::send_status_client(
-					$id,
-					[
-						'event' => 'refund_partial',
-						'cents' => $done,
-					]
-				);
-			}
+			self::finish_refund( $id, $entries );
 		}
-		delete_option( $lock );
-
 		if ( $error ) {
-			self::log( $id, 'Échec du remboursement : ' . $error->get_error_message() );
+			if ( $done ) {
+				self::log( $id, 'Remboursement incomplet : ' . $error->get_error_message() );
+			} else {
+				self::op_failed( $id, $op, 'Échec du remboursement : ' . $error->get_error_message() );
+			}
 			TSRP_Settings::flash( 'error', ( $done ? 'Remboursement incomplet : ' . esc_html( self::format_amount( $done, $d['currency'] ) ) . ' remboursés. ' : '' ) . 'Stripe a refusé : ' . esc_html( $error->get_error_message() ) );
 		} else {
 			TSRP_Settings::flash( 'success', 'Remboursement de ' . esc_html( self::format_amount( $done, $d['currency'] ) ) . ' effectué. Le client le verra sous quelques jours ouvrés selon sa banque.' );
@@ -1731,6 +1708,7 @@ class TSRP_Payments {
 			'type'   => $type,
 			'from'   => $from,
 			'cents'  => (int) $cents,
+			'before' => (int) get_post_meta( $id, '_tsrp_refunded_amount', true ),
 			'at'     => time(),
 			'key'    => 'tsrp-' . $type . '-' . (int) $id . '-' . $n,
 			'intent' => '',
@@ -1777,6 +1755,115 @@ class TSRP_Payments {
 		do_action( 'tsrp_payment_debited', $id, (int) $cents );
 		TSRP_Mailer::send_status_client( $id, [ 'cents' => (int) $cents ] );
 		return true;
+	}
+
+	/**
+	 * Paiements remboursables de la demande, avec la part déjà remboursée de chacun.
+	 *
+	 * @param string $from Statut hors opération : paid|debited|refunded.
+	 */
+	private static function refund_entries( array $d, $from ) {
+		if ( 'debited' === $from || ( 'paid' !== $from && $d['debited'] ) ) {
+			return self::debits( $d );
+		}
+		return [ [ 'intent' => $d['intent'], 'cents' => $d['amount'], 'refunded' => $d['refunded'] ] ];
+	}
+
+	/**
+	 * Relit chez Stripe la part remboursée de chaque paiement.
+	 *
+	 * @return array|WP_Error Les mêmes paiements, « refunded » à jour.
+	 */
+	private static function read_refunds( array $d, array $entries ) {
+		// Débit partiel d’une empreinte : la part jamais débitée peut figurer comme un
+		// remboursement sans mouvement d’argent. Elle n’a pas été rendue au client.
+		$partial_hold = 'caution' === $d['type'] && 'empreinte' === $d['caution_mode'] && $d['debited'] < $d['amount'];
+		foreach ( $entries as $i => $entry ) {
+			$sum = TSRP_Stripe::refunded_amount( $d['mode'], (string) $entry['intent'], $partial_hold );
+			if ( is_wp_error( $sum ) ) {
+				return $sum;
+			}
+			$entries[ $i ]['refunded'] = min( (int) $entry['cents'], max( (int) $entry['refunded'], $sum ) );
+		}
+		return $entries;
+	}
+
+	/**
+	 * Enregistre un remboursement constaté : montants, statut, historique, e-mail au client.
+	 *
+	 * Les montants sont écrits avant de lever le verrou, pour ne jamais proposer de
+	 * rembourser à nouveau ce qui l’a déjà été.
+	 */
+	private static function finish_refund( $id, array $entries ) {
+		$op      = self::current_op( $id );
+		$running = 'processing' === self::status( $id );
+		$from    = $running ? $op['from'] : self::status( $id );
+		$d       = self::data( $id );
+		$before  = $running && isset( $op['before'] ) ? (int) $op['before'] : $d['refunded'];
+		$total   = (int) array_sum( wp_list_pluck( $entries, 'refunded' ) );
+		$diff    = $total - $before;
+		if ( $diff <= 0 ) {
+			return false;
+		}
+		$debited = ( 'debited' === $from );
+		if ( $debited ) {
+			update_post_meta( $id, '_tsrp_debits', $entries );
+		}
+		update_post_meta( $id, '_tsrp_refunded_amount', $total );
+
+		$full = $total >= ( $debited ? $d['debited'] : $d['amount'] );
+		$to   = $full ? 'refunded' : $from;
+		if ( ( $running || $full ) && ! self::transition( $id, $running ? 'processing' : $from, $to ) ) {
+			return false; // Déjà terminé par le webhook ou la tâche automatique.
+		}
+		if ( $running ) {
+			delete_post_meta( $id, '_tsrp_op' );
+		}
+
+		$amount = self::format_amount( $diff, $d['currency'] );
+		if ( $full ) {
+			update_post_meta( $id, '_tsrp_refunded_at', current_time( 'mysql' ) );
+			self::log( $id, 'Paiement remboursé (dernier remboursement : ' . $amount . ').' );
+			do_action( 'tsrp_payment_refunded', $id );
+			TSRP_Mailer::send_status_client( $id, [ 'cents' => $diff ] );
+		} else {
+			self::log( $id, 'Remboursement partiel : ' . $amount . ' (total remboursé : ' . self::format_amount( $total, $d['currency'] ) . ').' );
+			do_action( 'tsrp_payment_refunded_partial', $id, $diff );
+			TSRP_Mailer::send_status_client(
+				$id,
+				[
+					'event' => 'refund_partial',
+					'cents' => $diff,
+				]
+			);
+		}
+		return true;
+	}
+
+	/**
+	 * Remboursement signalé par Stripe (fait depuis le site ou depuis le tableau de bord Stripe).
+	 *
+	 * @return string|WP_Error
+	 */
+	public static function sync_refunds( $id ) {
+		$status = self::status( $id );
+		if ( 'processing' === $status ) {
+			$op = self::current_op( $id );
+			if ( ! $op || 'refund' !== $op['type'] ) {
+				return new WP_Error( 'tsrp_busy', 'Une autre opération est en cours sur cette demande.' );
+			}
+			$res = self::resolve_op( $id );
+			return is_wp_error( $res ) ? $res : 'ok : ' . $res['state'];
+		}
+		if ( ! in_array( $status, [ 'paid', 'debited' ], true ) ) {
+			return 'ok : rien à enregistrer';
+		}
+		$d       = self::data( $id );
+		$entries = self::read_refunds( $d, self::refund_entries( $d, $status ) );
+		if ( is_wp_error( $entries ) ) {
+			return $entries;
+		}
+		return self::finish_refund( $id, $entries ) ? 'ok' : 'ok : déjà enregistré';
 	}
 
 	private static function finish_release( $id, $message = 'Caution libérée.' ) {
@@ -1833,13 +1920,33 @@ class TSRP_Payments {
 		}
 		$op = self::current_op( $id );
 		if ( ! $op ) {
-			return new WP_Error( 'tsrp_no_op', 'Opération inconnue : vérifiez la caution dans Stripe.' );
+			return new WP_Error( 'tsrp_no_op', 'Opération inconnue : vérifiez la demande dans Stripe.' );
 		}
 		$mode = self::mode_of( $id );
 
 		if ( 'simulation' === $mode ) {
 			self::op_failed( $id, $op, 'Opération interrompue (simulation) : statut rétabli.' );
-			return [ 'state' => 'reverted', 'message' => 'Opération interrompue : la caution est revenue à son état précédent.' ];
+			return [ 'state' => 'reverted', 'message' => 'Opération interrompue : la demande est revenue à son état précédent.' ];
+		}
+
+		// Remboursement : Stripe fait foi sur ce qui a été rendu.
+		if ( 'refund' === $op['type'] ) {
+			$d       = self::data( $id );
+			$entries = self::read_refunds( $d, self::refund_entries( $d, $op['from'] ) );
+			if ( is_wp_error( $entries ) ) {
+				return $entries;
+			}
+			$diff = (int) array_sum( wp_list_pluck( $entries, 'refunded' ) ) - (int) $op['before'];
+			if ( $diff < (int) $op['cents'] && time() - (int) $op['at'] < 120 ) {
+				return [ 'state' => 'waiting', 'message' => 'Stripe n’a pas encore enregistré tout le remboursement. Vérifiez de nouveau dans deux minutes.' ];
+			}
+			if ( $diff > 0 ) {
+				self::finish_refund( $id, $entries );
+				$short = $diff < (int) $op['cents'] ? ' sur les ' . self::format_amount( $op['cents'], $d['currency'] ) . ' demandés' : '';
+				return [ 'state' => 'done', 'message' => 'Remboursement effectué : ' . self::format_amount( $diff, $d['currency'] ) . $short . '.' ];
+			}
+			self::op_failed( $id, $op, 'Le remboursement n’a pas eu lieu.' );
+			return [ 'state' => 'reverted', 'message' => 'Le remboursement n’a pas eu lieu : vous pouvez le relancer.' ];
 		}
 
 		// Libération d’une carte enregistrée : la carte est-elle encore rattachée au client ?
@@ -1956,9 +2063,7 @@ class TSRP_Payments {
 		$res = TSRP_Stripe::debit( $id, $from, $cents, $op['key'] );
 
 		if ( is_wp_error( $res ) ) {
-			$http = (array) $res->get_error_data();
-			$http = isset( $http['status'] ) ? (int) $http['status'] : 0;
-			if ( 'tsrp_stripe' === $res->get_error_code() && $http >= 400 && $http < 500 && 409 !== $http ) {
+			if ( TSRP_Stripe::is_refusal( $res ) ) {
 				// Stripe a répondu par un refus : rien n’a été débité.
 				self::op_failed( $id, $op, 'Échec du débit de ' . self::format_amount( $cents, $d['currency'] ) . ' : ' . $res->get_error_message() );
 				TSRP_Settings::flash( 'error', 'Débit refusé : ' . esc_html( $res->get_error_message() ) );
@@ -1971,7 +2076,7 @@ class TSRP_Payments {
 		}
 
 		$status = isset( $res['status'] ) ? (string) $res['status'] : '';
-		if ( ! empty( $res['id'] ) && 'card_saved' === $from ) {
+		if ( ! empty( $res['id'] ) && 'authorized' !== $from ) {
 			$op['intent'] = sanitize_text_field( $res['id'] );
 			update_post_meta( $id, '_tsrp_op', $op );
 		}

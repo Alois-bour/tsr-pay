@@ -46,6 +46,15 @@ class TSRP_Webhook {
 
 		$result = self::process( $event );
 
+		if ( is_wp_error( $result ) ) {
+			// Problème passager : une réponse en erreur fait renvoyer l’événement par Stripe
+			// (pendant 3 jours en mode live). Répondre 200 ferait perdre le paiement.
+			$retry = self::is_temporary( $result );
+			status_header( $retry ? 500 : 200 );
+			echo esc_html( 'erreur : ' . $result->get_error_message() );
+			exit;
+		}
+
 		status_header( 200 );
 		echo esc_html( $result );
 		exit;
@@ -111,6 +120,20 @@ class TSRP_Webhook {
 		return $event;
 	}
 
+	/**
+	 * L’erreur peut-elle disparaître toute seule, ou une fois la clé Stripe corrigée ?
+	 */
+	private static function is_temporary( WP_Error $error ) {
+		if ( in_array( $error->get_error_code(), [ 'tsrp_mismatch', 'tsrp_no_session', 'tsrp_sim', 'tsrp_no_op', 'tsrp_no_pi', 'tsrp_unexpected' ], true ) ) {
+			return false;
+		}
+		$data = (array) $error->get_error_data();
+		return ! isset( $data['status'] ) || ! in_array( (int) $data['status'], [ 400, 404 ], true );
+	}
+
+	/**
+	 * @return string|WP_Error Résultat, ou erreur si l’événement n’a pas pu être traité.
+	 */
 	private static function process( array $event ) {
 		$type   = $event['type'];
 		$object = isset( $event['data']['object'] ) && is_array( $event['data']['object'] ) ? $event['data']['object'] : [];
@@ -166,7 +189,11 @@ class TSRP_Webhook {
 		}
 		// On relit la session auprès de Stripe : montant, empreinte ou carte enregistrée y sont vérifiés.
 		$res = TSRP_Payments::sync( $id, $sid );
-		return is_wp_error( $res ) ? 'erreur : ' . $res->get_error_message() : 'ok';
+		if ( is_wp_error( $res ) ) {
+			TSRP_Payments::log( $id, 'Paiement signalé par Stripe, mais vérification impossible : ' . $res->get_error_message() );
+			return $res;
+		}
+		return 'ok';
 	}
 
 	/**
@@ -178,7 +205,7 @@ class TSRP_Webhook {
 			return 'ignoré';
 		}
 		$res = TSRP_Payments::resolve_op( $id );
-		return is_wp_error( $res ) ? 'erreur : ' . $res->get_error_message() : 'ok : ' . $res['state'];
+		return is_wp_error( $res ) ? $res : 'ok : ' . $res['state'];
 	}
 
 	/**
@@ -197,36 +224,7 @@ class TSRP_Webhook {
 			return 'ignoré : demande introuvable';
 		}
 
-		$d        = TSRP_Payments::data( $id );
-		$refunded = isset( $charge['amount_refunded'] ) ? (int) $charge['amount_refunded'] : 0;
-		$debited  = ( 'debited' === $d['status'] || ( 'refunded' === $d['status'] && $d['debited'] ) );
-
-		// Total remboursé d’après Stripe, débit par débit pour une caution.
-		if ( $debited ) {
-			$debits = TSRP_Payments::debits( $d );
-			foreach ( $debits as $i => $debit ) {
-				if ( $debit['intent'] === $intent ) {
-					$debits[ $i ]['refunded'] = max( (int) $debit['refunded'], $refunded );
-				}
-			}
-			update_post_meta( $id, '_tsrp_debits', $debits );
-			$total = array_sum( wp_list_pluck( $debits, 'refunded' ) );
-			$full  = $total >= $d['debited'];
-		} else {
-			$total = $refunded;
-			$full  = ! empty( $charge['refunded'] ) || $total >= $d['amount'];
-		}
-
-		if ( $total <= $d['refunded'] ) {
-			return 'ok : déjà enregistré';
-		}
-		update_post_meta( $id, '_tsrp_refunded_amount', $total );
-		$diff = $total - $d['refunded'];
-		if ( $full ) {
-			TSRP_Payments::mark_refunded( $id, $diff );
-		} else {
-			TSRP_Payments::log( $id, 'Remboursement partiel constaté dans Stripe : ' . TSRP_Payments::format_amount( $diff, $d['currency'] ) . ' (total remboursé : ' . TSRP_Payments::format_amount( $total, $d['currency'] ) . ').' );
-		}
-		return 'ok';
+		// Le montant est relu chez Stripe, comme pour les paiements.
+		return TSRP_Payments::sync_refunds( $id );
 	}
 }

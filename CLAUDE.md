@@ -36,13 +36,15 @@ Plugin WordPress « Paiements Stripe – acomptes et cautions » : demandes d'ac
 - Statuts : `pending`, `paid`, `authorized`, `card_saved`, `processing`, `debited`, `released`, `refunded`, `cancelled`. Changement **uniquement** par `TSRP_Payments::transition( $id, $from, $to )` (atomique, évite les doubles traitements webhook / retour client).
 - Modes : `simulation`, `test`, `live`. Le mode d'une demande est celui de la session payée (`TSRP_Stripe::session_mode()`).
 - Sessions Checkout ouvertes : `_tsrp_sessions` (`sessions()`, `add_session()`, `expire_sessions()`). Toute modification du montant, du type ou du mode de caution ferme les sessions ouvertes.
-- Opérations de caution (débit, libération) : notées dans `_tsrp_op` avant l'appel à Stripe ; statut `processing` pendant l'opération ; `resolve_op()` termine d'après l'état réel chez Stripe. Ne jamais remettre une caution à son état précédent sans être sûr que Stripe n'a rien débité.
+- Opérations (débit, libération, remboursement) : notées dans `_tsrp_op` avant l'appel à Stripe ; statut `processing` pendant l'opération ; `resolve_op()` termine d'après l'état réel chez Stripe. Ne jamais remettre une caution à son état précédent sans être sûr que Stripe n'a rien débité.
 
 ## Stripe
 
 - Clé d'idempotence = **une par tentative** et dépendante de tous les paramètres envoyés (Stripe rejette une clé réutilisée avec d'autres paramètres, et rejoue l'erreur pendant 24 h).
 - Toujours revérifier auprès de Stripe (montant, devise, `metadata.tsrp_payment_id`) avant de marquer une demande payée.
-- Une erreur `tsrp_http` (pas de réponse) n'est **pas** un refus : l'opération a pu avoir lieu.
+- Seul `TSRP_Stripe::is_refusal()` prouve que rien n'a eu lieu. Pas de réponse, 409 ou 5xx : l'opération a pu avoir lieu, garder le verrou et passer par `resolve_op()`.
+- Remboursements : Stripe fait foi (`TSRP_Stripe::refunded_amount()`), jamais le contenu du webhook.
+- Webhook : une erreur passagère répond **500** pour que Stripe renvoie l'événement ; 200 le ferait perdre.
 
 ## Sécurité WordPress
 
