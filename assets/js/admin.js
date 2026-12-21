@@ -68,6 +68,42 @@ jQuery(function ($) {
 		window.location.href = link.attr('href') + '&amount=' + encodeURIComponent(value);
 	});
 
+	// Aperçu des e-mails, avec les réglages affichés à l’écran (même non enregistrés).
+	var previewRun = 0;
+	var preview = function () {
+		var $box = $('#tsrp-preview');
+		var run = ++previewRun;
+		var $status = $box.find('.tsrp-preview-status').text('Chargement de l’aperçu…');
+		// Les clés Stripe ne servent pas à l’aperçu : elles ne sont pas envoyées.
+		var data = $('.tsrp-settings-form').serializeArray().filter(function (f) {
+			return f.name.indexOf('tsrp_options[') === 0 && !/_(secret|whsec)\]$/.test(f.name);
+		});
+		data.push(
+			{ name: 'action', value: 'tsrp_preview' },
+			{ name: '_ajax_nonce', value: $box.data('nonce') },
+			{ name: 'email', value: $('#tsrp-preview-email').val() },
+			{ name: 'lang', value: $('#tsrp-preview-lang').val() }
+		);
+		$.post(window.ajaxurl, data).done(function (res) {
+			if (run !== previewRun) {
+				return; // Un autre aperçu a été demandé entre-temps.
+			}
+			$box.find('.tsrp-preview-from').text(res.data.from);
+			$box.find('.tsrp-preview-subject').text(res.data.subject);
+			$box.find('.tsrp-preview-off').prop('hidden', !res.data.off);
+			$box.find('iframe').attr('srcdoc', res.data.html.replace('<head>', '<head><base target="_blank">'));
+			$status.text('');
+		}).fail(function () {
+			if (run === previewRun) {
+				$status.text('L’aperçu n’a pas pu être chargé. Rechargez la page et réessayez.');
+			}
+		});
+	};
+	$('#tsrp-preview-email, #tsrp-preview-lang').on('change', preview);
+	$('#tsrp-preview-width').on('change', function () {
+		$('#tsrp-preview').toggleClass('is-mobile', $(this).val() === 'mobile');
+	});
+
 	// Onglets de la page de réglages (le dernier onglet ouvert est conservé après l’enregistrement).
 	var $tabs = $('.tsrp-tabs .nav-tab');
 	if ($tabs.length) {
@@ -81,6 +117,9 @@ jQuery(function ($) {
 				$(this).toggle($(this).data('tab') === slug);
 			});
 			$('.tsrp-savebar').toggle(slug !== 'outils');
+			if (slug === 'apercu') {
+				preview();
+			}
 			try {
 				window.sessionStorage.setItem('tsrpTab', slug);
 			} catch (err) {}

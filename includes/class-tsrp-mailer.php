@@ -299,7 +299,28 @@ class TSRP_Mailer {
 			self::$last_error = 'Informations client ou montant incomplets.';
 			return false;
 		}
+		$mail = self::compose_request( $d, $reminder );
+		$sent = self::deliver( $d['client_email'], $mail['subject'], $mail['parts'] );
 
+		if ( $sent ) {
+			update_post_meta( $id, '_tsrp_email_sent_at', current_time( 'mysql' ) );
+			if ( ! get_post_meta( $id, '_tsrp_first_sent_at', true ) ) {
+				update_post_meta( $id, '_tsrp_first_sent_at', current_time( 'mysql' ) );
+			}
+			TSRP_Payments::log( $id, ( $reminder ? 'Relance envoyée à ' : 'E-mail de demande envoyé à ' ) . $d['client_email'] . '.' );
+		} else {
+			TSRP_Payments::log( $id, 'Échec de l’envoi de l’e-mail à ' . $d['client_email'] . '. ' . self::$last_error );
+		}
+		return $sent;
+	}
+
+	/**
+	 * Les fonctions compose_* construisent un e-mail sans l’envoyer : l’envoi et l’aperçu
+	 * des réglages partagent le même code.
+	 *
+	 * @return array [ subject, parts ].
+	 */
+	private static function compose_request( array $d, $reminder ) {
 		$l      = $d['lang'];
 		$tk     = self::tokens( $d );
 		$type   = $d['type'];
@@ -357,18 +378,10 @@ class TSRP_Mailer {
 		if ( $reminder ) {
 			$subject = TSRP_I18n::f( 'Rappel : %s', $l, $subject );
 		}
-		$sent = self::deliver( $d['client_email'], self::subject_prefix( $d ) . $subject, $parts );
-
-		if ( $sent ) {
-			update_post_meta( $id, '_tsrp_email_sent_at', current_time( 'mysql' ) );
-			if ( ! get_post_meta( $id, '_tsrp_first_sent_at', true ) ) {
-				update_post_meta( $id, '_tsrp_first_sent_at', current_time( 'mysql' ) );
-			}
-			TSRP_Payments::log( $id, ( $reminder ? 'Relance envoyée à ' : 'E-mail de demande envoyé à ' ) . $d['client_email'] . '.' );
-		} else {
-			TSRP_Payments::log( $id, 'Échec de l’envoi de l’e-mail à ' . $d['client_email'] . '. ' . self::$last_error );
-		}
-		return $sent;
+		return [
+			'subject' => self::subject_prefix( $d ) . $subject,
+			'parts'   => $parts,
+		];
 	}
 
 	/**
@@ -412,19 +425,33 @@ class TSRP_Mailer {
 		if ( ! is_email( $d['client_email'] ) ) {
 			return false;
 		}
-		$l     = $d['lang'];
 		$event = isset( $ctx['event'] ) ? $ctx['event'] : $d['status'];
 		if ( in_array( $event, [ 'refunded', 'refund_partial' ], true ) && empty( $o['email_on_refund'] ) ) {
 			return false;
 		}
+		$file = in_array( $event, [ 'paid', 'debited' ], true ) ? TSRP_Receipt::write_temp( $id ) : '';
+		$mail = self::compose_status( $d, $event, isset( $ctx['cents'] ) ? (int) $ctx['cents'] : 0, '' !== $file );
+		$sent = $mail && self::deliver( $d['client_email'], $mail['subject'], $mail['parts'], $file ? [ $file ] : [] );
+		if ( $file ) {
+			wp_delete_file( $file );
+		}
+		return $sent;
+	}
+
+	/**
+	 * @param string $event   Étape (statut de la demande, ou refund_partial).
+	 * @param int    $cents   Montant du dernier débit ou remboursement.
+	 * @param bool   $receipt Le reçu est joint : l’e-mail l’annonce.
+	 * @return array|false [ subject, parts ], ou faux si cette étape n’a pas d’e-mail.
+	 */
+	private static function compose_status( array $d, $event, $cents, $receipt ) {
+		$l       = $d['lang'];
 		$tk      = self::tokens( $d );
 		$fmt     = function ( $cents ) use ( $d, $l ) {
 			return TSRP_Payments::format_amount( $cents, $d['currency'], $l );
 		};
 		$amount  = $fmt( $d['amount'] );
-		$cents   = isset( $ctx['cents'] ) ? (int) $ctx['cents'] : 0;
 		$notes   = [];
-		$attach  = false;
 
 		switch ( $event ) {
 			case 'paid':
@@ -434,10 +461,12 @@ class TSRP_Mailer {
 					'solde'   => 'Nous avons bien reçu votre règlement du solde de %s. Merci pour votre confiance !',
 					'acompte' => 'Nous avons bien reçu votre acompte de %s. Merci pour votre confiance !',
 				];
-				$paras   = [ TSRP_I18n::f( isset( $keys[ $d['type'] ] ) ? $keys[ $d['type'] ] : $keys['acompte'], $l, $amount ), TSRP_I18n::t( 'Votre reçu est joint à cet e-mail (PDF).', $l ) ];
+				$paras   = [ TSRP_I18n::f( isset( $keys[ $d['type'] ] ) ? $keys[ $d['type'] ] : $keys['acompte'], $l, $amount ) ];
+				if ( $receipt ) {
+					$paras[] = TSRP_I18n::t( 'Votre reçu est joint à cet e-mail (PDF).', $l );
+				}
 				$notes[] = esc_html( strtr( self::setting_text( 'note', $d['type'], $l ), $tk ) );
 				$subject = $title;
-				$attach  = true;
 				break;
 			case 'authorized':
 				$title   = TSRP_I18n::t( 'Empreinte bancaire enregistrée', $l );
@@ -455,7 +484,6 @@ class TSRP_Mailer {
 				$title   = TSRP_I18n::t( 'Débit de la caution', $l );
 				$paras   = [ TSRP_I18n::f( 'Suite à la prestation, nous avons débité %1$s sur votre caution de %2$s (casse ou éléments manquants).', $l, $fmt( $cents ? $cents : $d['debited'] ), $amount ), TSRP_I18n::t( 'N’hésitez pas à nous contacter pour toute question.', $l ) ];
 				$subject = TSRP_I18n::t( 'Débit de votre caution', $l );
-				$attach  = true;
 				break;
 			case 'released':
 				$title   = TSRP_I18n::t( 'Caution libérée', $l );
@@ -494,31 +522,10 @@ class TSRP_Mailer {
 			]
 		);
 
-		$files = [];
-		if ( $attach ) {
-			$file = TSRP_Receipt::write_temp( $id );
-			if ( $file ) {
-				$files[] = $file;
-			} else {
-				// Pas de pièce jointe : on retire la phrase qui l’annonce.
-				$parts = self::build(
-					[
-						'title'      => $title,
-						'preheader'  => $paras[0],
-						'greeting'   => TSRP_I18n::f( 'Bonjour %s,', $l, $d['client_name'] ),
-						'paragraphs' => array_slice( $paras, 0, 1 ),
-						'rows'       => $rows,
-						'notes'      => $notes,
-						'test'       => ( 'live' !== $d['mode'] ),
-					]
-				);
-			}
-		}
-		$sent = self::deliver( $d['client_email'], self::subject_prefix( $d ) . $subject . ' – ' . $o['brand_name'], $parts, $files );
-		foreach ( $files as $file ) {
-			wp_delete_file( $file );
-		}
-		return $sent;
+		return [
+			'subject' => self::subject_prefix( $d ) . $subject . ' – ' . TSRP_Settings::get( 'brand_name' ),
+			'parts'   => $parts,
+		];
 	}
 
 	/** Compatibilité avec la version 1.0. */
@@ -534,7 +541,11 @@ class TSRP_Mailer {
 		if ( empty( $o['notify_on_paid'] ) || ! is_email( $o['notify_email'] ) ) {
 			return false;
 		}
-		$d      = TSRP_Payments::data( $id );
+		$mail = self::compose_admin( TSRP_Payments::data( $id ) );
+		return self::deliver( $o['notify_email'], $mail['subject'], $mail['parts'] );
+	}
+
+	private static function compose_admin( array $d ) {
 		$amount = TSRP_Payments::format_amount( $d['amount'], $d['currency'] );
 		$status = TSRP_Payments::status_label( $d['status'] );
 		$type   = TSRP_Payments::type_label( $d['type'] );
@@ -554,13 +565,119 @@ class TSRP_Mailer {
 				],
 				'cta'        => [
 					'label' => 'Voir la demande',
-					'url'   => admin_url( 'post.php?post=' . (int) $id . '&action=edit' ),
+					'url'   => admin_url( 'post.php?post=' . (int) $d['id'] . '&action=edit' ),
 				],
 				'test'       => ( 'live' !== $d['mode'] ),
 			]
 		);
 
-		return self::deliver( $o['notify_email'], self::subject_prefix( $d ) . $status . ' – ' . $type . ' ' . $amount . ' – ' . $d['client_name'], $parts );
+		return [
+			'subject' => self::subject_prefix( $d ) . $status . ' – ' . $type . ' ' . $amount . ' – ' . $d['client_name'],
+			'parts'   => $parts,
+		];
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Aperçu dans les réglages                                            */
+	/* ------------------------------------------------------------------ */
+
+	/** E-mails proposés dans l’aperçu, par groupe. */
+	public static function preview_choices() {
+		return [
+			'Demandes'      => [
+				'request_acompte' => 'Demande d’acompte',
+				'request_solde'   => 'Demande de solde',
+				'request_caution' => 'Demande de caution',
+				'reminder'        => 'Relance',
+			],
+			'Confirmations' => [
+				'paid'       => 'Paiement reçu',
+				'authorized' => 'Empreinte bancaire déposée',
+				'card_saved' => 'Carte enregistrée',
+			],
+			'Après l’événement' => [
+				'released'       => 'Caution libérée',
+				'debited'        => 'Caution débitée',
+				'refund_partial' => 'Remboursement partiel',
+				'refunded'       => 'Remboursement total',
+			],
+			'Pour vous'     => [
+				'admin' => 'Notification de paiement',
+			],
+		];
+	}
+
+	/**
+	 * E-mail d’exemple, tel que le recevrait un client en mode live. Rien n’est envoyé.
+	 *
+	 * @return array|false [ subject, html, from, off ].
+	 */
+	public static function preview( $key, $lang ) {
+		$o = TSRP_Settings::all();
+		$d = array_merge(
+			TSRP_Payments::data( 0 ), // Toutes les clés, avec leurs valeurs par défaut.
+			[
+				'client_name'  => 'Camille Martin',
+				'client_email' => 'camille@example.com',
+				'label'        => ( 'en' === $lang ) ? 'Demonstration service – June 12, 2027' : 'Prestation de démonstration – 12 juin 2027',
+				'message'      => ( 'en' === $lang ) ? 'Looking forward to preparing this day with you.' : 'Au plaisir de préparer cette journée avec vous.',
+				'type'         => 'acompte',
+				'amount'       => 45000,
+				'mode'         => 'live',
+				'lang'         => ( 'en' === $lang ) ? 'en' : 'fr',
+				'total'        => 150000,
+				'pct'          => 30,
+				'due'          => wp_date( 'Y-m-d', time() + 14 * DAY_IN_SECONDS ),
+				'status'       => 'paid',
+			]
+		);
+		$caution = [
+			'type'   => 'caution',
+			'amount' => 50000,
+		];
+		$off     = false;
+		switch ( $key ) {
+			case 'request_acompte':
+			case 'reminder':
+				$mail = self::compose_request( $d, 'reminder' === $key );
+				$off  = 'reminder' === $key && '' === (string) $o['reminder_days'];
+				break;
+			case 'request_solde':
+				$mail = self::compose_request( array_merge( $d, [ 'type' => 'solde', 'amount' => 105000 ] ), false );
+				break;
+			case 'request_caution':
+				$mail = self::compose_request( array_merge( $d, $caution ), false );
+				break;
+			case 'paid':
+				$mail = self::compose_status( $d, $key, 0, true );
+				break;
+			case 'authorized':
+			case 'card_saved':
+			case 'released':
+				$mail = self::compose_status( array_merge( $d, $caution ), $key, 0, false );
+				break;
+			case 'debited':
+				$mail = self::compose_status( array_merge( $d, $caution, [ 'debited' => 12000 ] ), $key, 12000, true );
+				break;
+			case 'refund_partial':
+			case 'refunded':
+				$back = ( 'refunded' === $key ) ? $d['amount'] : 10000;
+				$mail = self::compose_status( array_merge( $d, [ 'refunded' => $back ] ), $key, $back, false );
+				$off  = empty( $o['email_on_refund'] );
+				break;
+			case 'admin':
+				$mail = self::compose_admin( $d );
+				$off  = empty( $o['notify_on_paid'] ) || ! is_email( $o['notify_email'] );
+				break;
+			default:
+				return false;
+		}
+		return [
+			'subject' => $mail['subject'],
+			'html'    => $mail['parts']['html'],
+			'from'    => (string) $o['from_name'],
+			'off'     => $off,
+		];
 	}
 
 	/**

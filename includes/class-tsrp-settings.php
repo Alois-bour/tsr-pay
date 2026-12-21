@@ -19,6 +19,7 @@ class TSRP_Settings {
 		add_action( 'admin_notices', [ __CLASS__, 'show_flash' ] );
 		add_action( 'admin_post_tsrp_test_connection', [ __CLASS__, 'action_test_connection' ] );
 		add_action( 'admin_post_tsrp_test_email', [ __CLASS__, 'action_test_email' ] );
+		add_action( 'wp_ajax_tsrp_preview', [ __CLASS__, 'ajax_preview' ] );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -118,7 +119,13 @@ class TSRP_Settings {
 		];
 	}
 
+	/** Réglages en cours de saisie, le temps d’un aperçu (jamais enregistrés). */
+	private static $draft = null;
+
 	public static function all() {
+		if ( null !== self::$draft ) {
+			return self::$draft;
+		}
 		$saved = get_option( self::OPTION, [] );
 		return wp_parse_args( is_array( $saved ) ? $saved : [], self::defaults() );
 	}
@@ -431,6 +438,26 @@ class TSRP_Settings {
 		self::back_to_settings();
 	}
 
+	/**
+	 * Aperçu d’un e-mail avec les réglages affichés à l’écran, même non enregistrés.
+	 */
+	public static function ajax_preview() {
+		check_ajax_referer( 'tsrp_preview' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( null, 403 );
+		}
+		if ( isset( $_POST[ self::OPTION ] ) && is_array( $_POST[ self::OPTION ] ) ) {
+			self::$draft = self::sanitize( wp_unslash( $_POST[ self::OPTION ] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		}
+		$key  = isset( $_POST['email'] ) ? sanitize_key( wp_unslash( $_POST['email'] ) ) : '';
+		$lang = ( isset( $_POST['lang'] ) && 'en' === $_POST['lang'] ) ? 'en' : 'fr';
+		$mail = TSRP_Mailer::preview( $key, $lang );
+		if ( ! $mail ) {
+			wp_send_json_error( null, 400 );
+		}
+		wp_send_json_success( $mail );
+	}
+
 	public static function action_test_email() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( 'Action non autorisée.', '', [ 'response' => 403 ] );
@@ -549,6 +576,7 @@ class TSRP_Settings {
 					'stripe'    => 'Stripe',
 					'apparence' => 'Apparence',
 					'emails'    => 'Textes et e-mails',
+					'apercu'    => 'Aperçu des e-mails',
 					'outils'    => 'Vérifications',
 				];
 				foreach ( $tabs as $slug => $label ) {
@@ -733,6 +761,37 @@ class TSRP_Settings {
 						self::row_check( 'email_on_refund', 'Remboursement', 'Prévenir le client par e-mail lors d’un remboursement.' );
 						?>
 					</table>
+				</div>
+
+				<div class="tsrp-box" data-tab="apercu">
+					<h2>Aperçu des e-mails</h2>
+					<p>Avec les textes, couleurs et logo affichés dans les autres onglets, même si vous ne les avez pas encore enregistrés. Rien n’est envoyé.</p>
+					<div class="tsrp-preview-bar">
+						<label for="tsrp-preview-email">E-mail
+							<select id="tsrp-preview-email">
+								<?php foreach ( TSRP_Mailer::preview_choices() as $group => $choices ) : ?>
+									<optgroup label="<?php echo esc_attr( $group ); ?>">
+										<?php foreach ( $choices as $key => $label ) : ?>
+											<option value="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $label ); ?></option>
+										<?php endforeach; ?>
+									</optgroup>
+								<?php endforeach; ?>
+							</select>
+						</label>
+						<label for="tsrp-preview-lang">Langue
+							<select id="tsrp-preview-lang"><option value="fr">Français</option><option value="en">Anglais</option></select>
+						</label>
+						<label for="tsrp-preview-width">Écran
+							<select id="tsrp-preview-width"><option value="">Ordinateur</option><option value="mobile">Téléphone</option></select>
+						</label>
+					</div>
+					<div id="tsrp-preview" data-nonce="<?php echo esc_attr( wp_create_nonce( 'tsrp_preview' ) ); ?>">
+						<p class="tsrp-preview-off" hidden>Cet e-mail est désactivé dans vos réglages : il ne sera pas envoyé.</p>
+						<dl class="tsrp-preview-head"><dt>De</dt><dd class="tsrp-preview-from"></dd><dt>Objet</dt><dd class="tsrp-preview-subject"></dd></dl>
+						<iframe title="Aperçu de l’e-mail" sandbox=""></iframe>
+						<p class="tsrp-preview-status" role="status"></p>
+					</div>
+					<p class="description">Les messageries n’affichent pas toutes les polices du site : l’aperçu montre la police de secours si la vôtre n’est pas installée sur votre appareil.</p>
 				</div>
 
 				<div class="tsrp-savebar">

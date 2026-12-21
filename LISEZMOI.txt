@@ -1,4 +1,4 @@
-PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.4.0)
+PAIEMENTS STRIPE – ACOMPTES ET CAUTIONS (v1.5.0)
 ================================================
 
 Demandes d'acompte et de caution payées par carte via Stripe Checkout.
@@ -8,7 +8,8 @@ INSTALLATION
 2. Menu "Paiements" > "Réglages".
 3. Le mode SIMULATION est actif par défaut : aucun compte Stripe ni clé nécessaire.
    Le client arrive sur une page de test du site ("Payer (simulation)" / "Simuler un refus").
-4. Cliquer sur "M'envoyer un e-mail d'essai" pour voir le rendu des e-mails.
+4. Onglet "Aperçu des e-mails" : voir chaque e-mail, en français ou en anglais, sans rien envoyer.
+   Onglet "Vérifications" : "M'envoyer un e-mail d'essai" pour le voir dans votre messagerie.
 
 MODES
 - Simulation : sans Stripe, tout est imité (statuts, e-mails, empreinte, débit, libération).

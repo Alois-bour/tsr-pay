@@ -748,3 +748,41 @@
 .tsrp-consent-proof { margin: 10px 0 0; font-size: 13px; }
 .tsrp-consent-proof summary { cursor: pointer; color: var(--tsrp-muted); }
 .tsrp-consent-proof p { margin: 8px 0 0; overflow-wrap: anywhere; }
+
+/* Aperçu des e-mails */
+.tsrp-preview-bar { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 14px; }
+.tsrp-preview-bar label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.tsrp-preview-bar select { min-width: 160px; font-weight: 400; }
+
+.tsrp-preview-head {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 4px 14px;
+	margin: 0;
+	padding: 12px 16px;
+	border: 1px solid var(--tsrp-line);
+	border-bottom: 0;
+	border-radius: var(--tsrp-radius) var(--tsrp-radius) 0 0;
+}
+
+.tsrp-preview-head dt { color: var(--tsrp-muted); }
+.tsrp-preview-head dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+#tsrp-preview iframe {
+	box-sizing: border-box;
+	display: block;
+	width: 100%;
+	height: 760px;
+	border: 1px solid var(--tsrp-line);
+	background: #fff;
+}
+
+#tsrp-preview.is-mobile { max-width: 375px; margin: 0 auto; }
+.tsrp-preview-status:empty { display: none; }
+
+.tsrp-preview-off {
+	margin: 0 0 12px;
+	padding: 8px 12px;
+	border-left: 4px solid #d49a1f;
+	background: #fcf3e0;
+}

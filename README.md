@@ -23,6 +23,7 @@ Plugin WordPress pour demander aux clients un **acompte** ou une **caution**, pa
 - **Accord du client** : case « J'accepte les conditions » obligatoire avant de payer ; date et texte accepté conservés (fiche, reçu, export).
 - **Export CSV** comptable sur une période.
 - **Moyens de paiement** : ceux activés dans votre tableau de bord Stripe (carte, Apple Pay, Google Pay, SEPA…) pour les acomptes et soldes ; carte pour les cautions.
+- **Aperçu des e-mails** dans les réglages, avant même d'enregistrer.
 - **E-mails** à chaque étape (demande, paiement reçu, empreinte, carte enregistrée, débit, libération, remboursement) et notification pour l'équipe. Envoi par `wp_mail` (donc par l'extension SMTP du site).
 - **Webhook** signé (`/?tsrp-webhook=1`) et vérification directe auprès de Stripe au retour du client. Événements : `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `charge.refunded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`.
 

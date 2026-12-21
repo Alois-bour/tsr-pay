@@ -62,6 +62,7 @@ Méthode : skill **ui-ux-pro-max** (https://github.com/nextlevelbuilder/ui-ux-pr
 - Statut = texte + pastille, jamais la couleur seule. Contraste texte ≥ 4,5:1 (`TSRP_Settings::contrast_text()` pour le texte des boutons).
 - Focus visible, cibles ≥ 44 px côté client, `prefers-reduced-motion` respecté, pas d'emoji comme icône (Dashicons dans l'admin, SVG côté client).
 - Back office : composants natifs WordPress (`.button`, `.nav-tab`, `.form-table`), accent = couleur principale de la marque.
+- Tout e-mail est construit par une fonction `compose_*` du mailer, partagée par l'envoi et l'aperçu ; un nouvel e-mail s'ajoute aussi dans `preview_choices()` et `preview()`.
 - E-mails : tableaux + styles en ligne, logo PNG/JPG (pas de SVG), polices de secours web-safe.
 
 ## Vérifier
